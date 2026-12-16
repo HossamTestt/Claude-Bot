@@ -1,0 +1,764 @@
+"""AGENT 07 — SUPERVISOR: orchestration, lifecycle state machine, health, safety enforcement.
+
+Only the Supervisor can turn a risk-approved opportunity into an order, and only through
+`_execute_entry`, which re-checks mode/kill-switch/risk immediately before execution.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+
+from app.agents.base import AgentStatus, BaseAgent
+from app.agents.risk import PositionView
+from app.db.models import (
+    AnalysisResult,
+    ApiIntegration,
+    MarketSnapshot,
+    Opportunity,
+    Order,
+    PerformanceMetric,
+    PortfolioSnapshot,
+    Position,
+    SecurityCheck,
+    Token,
+    TradeProposal,
+    Transaction,
+)
+from app.engine import lifecycle
+from app.engine.brokers import Fill, LiveBroker
+from app.engine.lifecycle import State
+from app.engine.portfolio import metrics_from_closed, paper_account, portfolio_state, position_value
+from app.engine.wallet import WalletError, WalletSigner
+from app.integrations.dexscreener import parse_pair
+from app.integrations.jupiter import LAMPORTS_PER_SOL
+from app.schemas.agents import AnalysisReport, Candidate, FactorScore, SecurityReport, Tier, Verdict
+from app.schemas.config import EmergencyAction, TradingConfig, TradingMode
+from app.services import Services
+
+log = logging.getLogger(__name__)
+
+LIVE_CONFIRMATION_PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS"
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt
+
+
+class Supervisor(BaseAgent):
+    name = "SUPERVISOR"
+    code = "07"
+    role = "Orchestration & safety enforcement"
+
+    def __init__(self, svc: Services) -> None:
+        super().__init__(svc.logger)
+        self.svc = svc
+        self.live_broker: LiveBroker | None = None
+        self.sol_price: float | None = None
+        self.sol_price_at: datetime | None = None
+        self.live_cash_usd: float | None = None
+        self._tasks: list[asyncio.Task] = []
+        self._stopping = asyncio.Event()
+        self._pipeline_lock = asyncio.Lock()
+        self._monitor_lock = asyncio.Lock()
+        self.started_at: datetime | None = None
+        self.scan_count = 0
+        self.monitor_count = 0
+        self.last_scan_at: datetime | None = None
+        self.last_monitor_at: datetime | None = None
+        self.price_fail_since: dict[int, datetime] = {}
+        self.exec_fail_streak = 0
+
+    MAX_EXEC_FAIL_STREAK = 3
+
+    # ------------------------------------------------------------------ properties
+    @property
+    def cfg(self) -> TradingConfig:
+        return self.svc.config.trading
+
+    @property
+    def agents(self) -> list[BaseAgent]:
+        s = self.svc
+        return [s.scout, s.filter, s.analyst, s.executor, s.risk, s.logger, self]
+
+    def execution_broker(self):  # noqa: ANN201
+        """Broker used for NEW entries in the current mode."""
+        mode = self.cfg.mode
+        if mode == TradingMode.LIVE:
+            return self.live_broker if self.svc.config.runtime.get("live_authorized") else None
+        if mode == TradingMode.APPROVAL and self.live_broker and self.svc.config.runtime.get("live_authorized"):
+            return self.live_broker
+        return self.svc.paper_broker
+
+    def broker_for(self, mode: str):  # noqa: ANN201
+        return self.live_broker if mode == "LIVE" else self.svc.paper_broker
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self, run_loops: bool = True) -> None:
+        await self.svc.config.load()
+        async with self.svc.db.session() as s:
+            await paper_account(s, self.cfg.paper_starting_balance_usd)
+        rt = self.svc.config.runtime
+        if rt.get("halted"):
+            self.svc.risk.halt(rt.get("halt_reason") or "halted before restart")
+        if self.cfg.mode == TradingMode.LIVE or rt.get("live_authorized"):
+            await self._restore_live()
+        await self.reconcile()
+        self.started_at = datetime.now(UTC)
+        await self.svc.logger.log("INFO", self.name, "supervisor_started", f"Supervisor started in {self.cfg.mode.value} mode",
+                                  {"halted": self.svc.risk.halted})
+        if run_loops:
+            self._stopping.clear()
+            self._tasks = [
+                asyncio.create_task(self._loop("scan", self.scan_cycle, lambda: self.cfg.scan_interval_seconds)),
+                asyncio.create_task(self._loop("monitor", self.monitor_cycle, lambda: self.cfg.monitor_interval_seconds)),
+                asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
+            ]
+
+    async def stop(self) -> None:
+        self._stopping.set()
+        for t in self._tasks:
+            t.cancel()
+        for t in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        self._tasks = []
+        for a in self.agents:
+            a.stats.status = AgentStatus.STOPPED
+        with contextlib.suppress(Exception):
+            await self.svc.logger.log("INFO", self.name, "supervisor_stopped", "Supervisor stopped (graceful shutdown)")
+
+    async def _loop(self, name: str, fn, interval) -> None:  # noqa: ANN001
+        backoff = 1.0
+        while not self._stopping.is_set():
+            try:
+                await fn()
+                backoff = 1.0
+                self.heartbeat()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # never let a loop die
+                self.stats.errors += 1
+                self.stats.last_error = f"{name}: {type(e).__name__}: {e}"[:500]
+                log.exception("supervisor loop %s failed", name)
+                with contextlib.suppress(Exception):
+                    await self.svc.logger.log("ERROR", self.name, f"{name}_loop_error", self.stats.last_error)
+                backoff = min(backoff * 2, 60)
+            delay = interval() if callable(interval) else interval
+            try:
+                await asyncio.wait_for(self._stopping.wait(), timeout=delay if backoff == 1.0 else max(delay, backoff))
+            except TimeoutError:
+                pass
+
+    # ------------------------------------------------------------------ recovery
+    async def reconcile(self) -> None:
+        """Crash recovery: resolve orders left PENDING/SUBMITTED and positions left CLOSING."""
+        async with self.svc.db.session() as s:
+            pending = list((await s.execute(select(Order).where(Order.status.in_(("PENDING", "SUBMITTED"))))).scalars())
+            for o in pending:
+                txs = list((await s.execute(select(Transaction).where(Transaction.order_id == o.id))).scalars())
+                if o.mode == "PAPER" or not txs:
+                    # paper orders are atomic; a PENDING order with no tx never reached the chain
+                    o.status = "FAILED"
+                    o.error = (o.error or "") + " | interrupted before completion (recovered on restart)"
+                    continue
+                if self.live_broker is None:
+                    o.error = "awaiting live reconciliation (wallet not authorized)"
+                    continue
+                st = None
+                with contextlib.suppress(Exception):
+                    st = await self.svc.rpc.signature_status(txs[-1].signature)
+                if st and not st.get("err") and st.get("confirmationStatus") in ("confirmed", "finalized"):
+                    o.error = "confirmed on-chain after restart — MANUAL REVIEW: verify position record"
+                    await self.svc.logger.risk_event("ORDER_RECONCILE", "CRITICAL", f"Order {o.id} confirmed after restart; review position", data={"order_id": o.id})
+                elif st and st.get("err"):
+                    o.status = "FAILED"
+                    txs[-1].status = "FAILED"
+            closing = list((await s.execute(select(Position).where(Position.status == "CLOSING"))).scalars())
+            for p in closing:
+                p.status = "OPEN"  # exit will be re-attempted by the monitor
+        if pending or closing:
+            await self.svc.logger.log("WARNING", self.name, "reconcile", f"Recovered {len(pending)} orders and {len(closing)} closing positions")
+
+    async def _restore_live(self) -> None:
+        st = self.svc.settings
+        try:
+            if not st.live_trading_enabled:
+                raise RuntimeError("LIVE_TRADING_ENABLED is false")
+            await self._init_live_broker()
+            await self._live_preflight()
+        except Exception as e:
+            # Keep an initialised broker (if the wallet loaded) so existing LIVE positions can still
+            # be exited, but no new entries happen until a human re-authorizes.
+            await self.svc.config.set_runtime(live_authorized=False)
+            reason = f"LIVE mode could not be restored after restart: {e}. Re-authorization required."
+            self.svc.risk.halt(reason)
+            await self.svc.config.set_runtime(halted=True, halt_reason=reason)
+            await self.svc.logger.risk_event("LIVE_RESTORE_FAILED", "CRITICAL", reason)
+
+    # ------------------------------------------------------------------ market helpers
+    async def get_sol_price(self) -> float:
+        now = datetime.now(UTC)
+        if self.sol_price and self.sol_price_at and (now - self.sol_price_at).total_seconds() < 30:
+            return self.sol_price
+        self.sol_price = await self.svc.jupiter.sol_price()
+        self.sol_price_at = now
+        return self.sol_price
+
+    async def cash_usd(self, mode: str) -> float:
+        if mode == "LIVE":
+            if not self.live_broker:
+                return 0.0
+            lamports = await self.live_broker.sol_balance()
+            reserve = int(self.cfg.min_sol_reserve * LAMPORTS_PER_SOL)
+            self.live_cash_usd = max(0, lamports - reserve) / LAMPORTS_PER_SOL * await self.get_sol_price()
+            return self.live_cash_usd
+        async with self.svc.db.session() as s:
+            return (await paper_account(s, self.cfg.paper_starting_balance_usd)).cash_usd
+
+    # ------------------------------------------------------------------ scan pipeline
+    async def scan_cycle(self) -> dict[str, Any]:
+        async with self._pipeline_lock:
+            cfg = self.cfg
+            now = datetime.now(UTC)
+            cutoff = now - timedelta(minutes=cfg.reprocess_after_minutes)
+            async with self.svc.db.session() as s:
+                recent = set((await s.execute(select(Token.mint).where(Token.last_processed_at >= cutoff))).scalars())
+                held = set((await s.execute(select(Token.mint).join(Position, Position.token_id == Token.id).where(Position.status != "CLOSED"))).scalars())
+                pend = set((await s.execute(select(Token.mint).join(TradeProposal, TradeProposal.token_id == Token.id).where(TradeProposal.status == "PENDING"))).scalars())
+                watch = list((await s.execute(select(Token.mint).join(Opportunity, Opportunity.token_id == Token.id)
+                                              .where(Opportunity.state == State.WATCHLIST.value, Opportunity.created_at >= now - timedelta(hours=3))
+                                              .distinct().limit(20))).scalars())
+            cands = await self.svc.scout.scan(cfg, recent | held | pend, extra_mints=watch)
+            summary = {"candidates": len(cands), "passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
+            for c in cands:
+                if self._stopping.is_set():
+                    break
+                try:
+                    res = await self.process_candidate(c)
+                    for k in ("passed", "rejected", "review", "opportunities", "entries"):
+                        summary[k] += res.get(k, 0)
+                except Exception as e:
+                    await self.svc.logger.log("ERROR", self.name, "pipeline_error", f"{c.symbol or c.mint[:8]}: {type(e).__name__}: {e}")
+            self.scan_count += 1
+            self.last_scan_at = datetime.now(UTC)
+            self.stats.tasks_completed += 1
+            self.stats.last_activity = self.last_scan_at
+            await self.svc.logger.log("INFO", "SCOUT", "scan_complete",
+                                      f"Scan #{self.scan_count}: {summary['candidates']} candidates, {summary['passed']} passed filter, "
+                                      f"{summary['opportunities']} opportunities, {summary['entries']} entries", summary)
+            return summary
+
+    async def _persist_candidate(self, c: Candidate) -> tuple[int, int, int]:
+        """Upsert token, insert snapshot, create opportunity. Returns (token_id, snapshot_id, opp_id)."""
+        async with self.svc.db.session() as s:
+            tok = (await s.execute(select(Token).where(Token.mint == c.mint))).scalars().first()
+            if tok is None:
+                tok = Token(mint=c.mint, discovery_source=c.discovery_source)
+                s.add(tok)
+            tok.symbol, tok.name = c.symbol or tok.symbol, c.name or tok.name
+            tok.pair_address, tok.dex_id, tok.pair_created_at = c.market.pair_address, c.market.dex_id, c.market.pair_created_at
+            tok.last_seen_at = tok.last_processed_at = datetime.now(UTC)
+            await s.flush()
+            m = c.market
+            snap = MarketSnapshot(token_id=tok.id, source=m.source, price_usd=m.price_usd, liquidity_usd=m.liquidity_usd,
+                                  market_cap_usd=m.market_cap_usd, fdv_usd=m.fdv_usd, volume_m5=m.volume_m5, volume_h1=m.volume_h1,
+                                  volume_h24=m.volume_h24, buys_m5=m.buys_m5, sells_m5=m.sells_m5, buys_h1=m.buys_h1, sells_h1=m.sells_h1,
+                                  buys_h24=m.buys_h24, sells_h24=m.sells_h24, price_change_m5=m.price_change_m5,
+                                  price_change_h1=m.price_change_h1, price_change_h24=m.price_change_h24)
+            s.add(snap)
+            await s.flush()
+            opp = await lifecycle.create(s, tok.id, "SCOUT", {"source": c.discovery_source, "signals": c.signals, "price_usd": m.price_usd})
+            return tok.id, snap.id, opp.id
+
+    async def process_candidate(self, c: Candidate) -> dict[str, int]:
+        cfg = self.cfg
+        out = {"passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
+        token_id, snap_id, opp_id = await self._persist_candidate(c)
+
+        # ---- FILTER ----
+        sec = await self.svc.filter.check(c, cfg.filters)
+        async with self.svc.db.session() as s:
+            chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
+                                verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
+            s.add(chk)
+            await s.flush()
+            snap = await s.get(MarketSnapshot, snap_id)
+            if snap is not None:
+                snap.holder_count = sec.holder_count
+            tok = await s.get(Token, token_id)
+            if tok is not None and sec.verified_facts.get("decimals") is not None:
+                tok.decimals = int(sec.verified_facts["decimals"])
+            opp = await s.get(Opportunity, opp_id)
+            opp.security_check_id = chk.id
+            to = {Verdict.PASS: State.FILTER_PASSED, Verdict.REJECT: State.FILTER_REJECTED, Verdict.REVIEW: State.FILTER_REVIEW}[sec.verdict]
+            await lifecycle.transition(s, opp, to, "FILTER", {"reasons": sec.reasons[:10]})
+        label = c.symbol or c.mint[:8]
+        if sec.verdict != Verdict.PASS:
+            out["rejected" if sec.verdict == Verdict.REJECT else "review"] += 1
+            await self.svc.logger.log("INFO", "FILTER", f"token_{sec.verdict.value.lower()}", f"{label}: {sec.verdict.value} — {'; '.join(sec.reasons[:3])}",
+                                      {"mint": c.mint, "reasons": sec.reasons})
+            return out
+        out["passed"] += 1
+        await self.svc.logger.log("INFO", "FILTER", "token_pass", f"{label}: PASS (no rejection rule fired on available data)", {"mint": c.mint})
+
+        # ---- ANALYST ----
+        async with self.svc.db.session() as s:
+            hist = list((await s.execute(select(MarketSnapshot.holder_count).where(MarketSnapshot.token_id == token_id, MarketSnapshot.holder_count.is_not(None))
+                                         .order_by(MarketSnapshot.created_at).limit(50))).scalars())
+        ana = await self.svc.analyst.analyse(c, sec, cfg, hist)
+        async with self.svc.db.session() as s:
+            ar = AnalysisResult(token_id=token_id, snapshot_id=snap_id, score=ana.score, tier=ana.tier.value, confidence=ana.confidence,
+                                factors={f.name: f.model_dump() for f in ana.factors}, explanation=ana.explanation, warnings=ana.warnings,
+                                ai_review=ana.ai_review)
+            s.add(ar)
+            await s.flush()
+            opp = await s.get(Opportunity, opp_id)
+            opp.analysis_id, opp.score, opp.tier = ar.id, ana.score, ana.tier.value
+            await lifecycle.transition(s, opp, State.ANALYZED, "ANALYST", {"score": ana.score, "confidence": ana.confidence})
+            to = {Tier.REJECT: State.SCORE_REJECTED, Tier.WATCHLIST: State.WATCHLIST}.get(ana.tier, State.OPPORTUNITY)
+            await lifecycle.transition(s, opp, to, "ANALYST", {"tier": ana.tier.value})
+        await self.svc.logger.log("INFO", "ANALYST", "token_scored", f"{label}: {ana.explanation}", {"mint": c.mint, "score": ana.score, "tier": ana.tier.value})
+        if ana.tier not in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY):
+            return out
+        out["opportunities"] += 1
+        entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
+        out["entries"] += 1 if entered else 0
+        return out
+
+    # ------------------------------------------------------------------ risk + execution
+    async def _portfolio(self, mode: str):  # noqa: ANN202
+        cash = await self.cash_usd(mode)
+        async with self.svc.db.session() as s:
+            return await portfolio_state(s, mode, cash, self.cfg.token_cooldown_minutes)
+
+    async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport) -> bool:
+        cfg = self.cfg
+        broker = self.execution_broker()
+        mode = broker.mode if broker else cfg.mode.value
+        pf, _ = await self._portfolio(mode)
+        dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg)
+        label = c.symbol or c.mint[:8]
+        async with self.svc.db.session() as s:
+            opp = await s.get(Opportunity, opp_id)
+            if dec.status.value != "APPROVED":
+                await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": dec.reasons})
+            else:
+                await lifecycle.transition(s, opp, State.RISK_APPROVED, "RISK", {"size_usd": dec.size_usd})
+        if dec.status.value != "APPROVED":
+            await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: risk rejected — {'; '.join(dec.reasons[:3])}", {"mint": c.mint, "checks": dec.checks})
+            return False
+        await self.svc.logger.log("INFO", "RISK", "trade_approved", f"{label}: risk approved, size ${dec.size_usd:.2f}", {"mint": c.mint, "checks": dec.checks})
+
+        if not cfg.autonomous or broker is None:
+            why = "autonomous execution disabled" if not cfg.autonomous else "no authorized broker for LIVE mode"
+            async with self.svc.db.session() as s:
+                opp = await s.get(Opportunity, opp_id)
+                await lifecycle.transition(s, opp, State.NOT_EXECUTED, "SUPERVISOR", {"reason": why})
+            await self.svc.logger.log("INFO", self.name, "not_executed", f"{label}: approved but not executed ({why})")
+            return False
+
+        async with self.svc.db.session() as s:
+            prop = TradeProposal(opportunity_id=opp_id, token_id=token_id, side="BUY", mode=broker.mode, size_usd=dec.size_usd, reason="ENTRY",
+                                 status="PENDING", risk_decision=dec.model_dump(mode="json"))
+            s.add(prop)
+            if cfg.mode == TradingMode.APPROVAL:
+                prop.expires_at = datetime.now(UTC) + timedelta(seconds=cfg.proposal_ttl_seconds)
+                opp = await s.get(Opportunity, opp_id)
+                await lifecycle.transition(s, opp, State.AWAITING_APPROVAL, "SUPERVISOR", {"expires_in_s": cfg.proposal_ttl_seconds})
+            await s.flush()
+            prop_id = prop.id
+        if cfg.mode == TradingMode.APPROVAL:
+            await self.svc.logger.log("INFO", self.name, "proposal_created", f"{label}: trade proposal #{prop_id} awaiting your approval (${dec.size_usd:.2f})", {"proposal_id": prop_id})
+            return False
+        return await self._execute_entry(prop_id, c, by="SUPERVISOR")
+
+    async def _execute_entry(self, prop_id: int, c: Candidate, by: str) -> bool:
+        cfg = self.cfg
+        broker = self.execution_broker()
+        async with self.svc.db.session() as s:
+            prop = await s.get(TradeProposal, prop_id)
+            opp = await s.get(Opportunity, prop.opportunity_id) if prop.opportunity_id else None
+            tok = await s.get(Token, prop.token_id)
+            # final gate: re-check halt + mode immediately before execution
+            blocked = None
+            if self.svc.risk.halted:
+                blocked = f"halted: {self.svc.risk.halt_reason}"
+            elif broker is None or broker.mode != prop.mode:
+                blocked = "trading mode/broker changed since proposal"
+            elif tok.decimals is None:
+                blocked = "token decimals unknown"
+            if blocked:
+                prop.status, prop.decided_at = "RISK_REJECTED", datetime.now(UTC)
+                if opp is not None and opp.state == State.AWAITING_APPROVAL.value:
+                    await lifecycle.transition(s, opp, State.RISK_REJECTED, "SUPERVISOR", {"reason": blocked})
+                elif opp is not None and opp.state == State.RISK_APPROVED.value:
+                    await lifecycle.transition(s, opp, State.NOT_EXECUTED, "SUPERVISOR", {"reason": blocked})
+                await self.svc.logger.log("WARNING", self.name, "entry_blocked", f"{c.symbol}: entry blocked — {blocked}")
+                return False
+            prop.status = "APPROVED"
+            prop.decided_at, prop.decided_by = datetime.now(UTC), by
+            if opp is not None:
+                await lifecycle.transition(s, opp, State.EXECUTING, by, {"proposal_id": prop_id})
+            size, token_id, decimals, mint = prop.size_usd, tok.id, tok.decimals, tok.mint
+            opp_id = opp.id if opp else None
+        try:
+            sol = await self.get_sol_price()
+        except Exception as e:
+            fill, order_id = Fill(ok=False, side="BUY", error=f"SOL price unavailable: {e}"), None
+        else:
+            order_id, fill = await self.svc.executor.execute(broker, key=f"entry-proposal-{prop_id}", side="BUY", token_id=token_id, mint=mint,
+                                                             decimals=decimals, cfg=cfg, sol_price=sol, mid_price=c.market.price_usd,
+                                                             size_usd=size, proposal_id=prop_id)
+        async with self.svc.db.session() as s:
+            prop = await s.get(TradeProposal, prop_id)
+            opp = await s.get(Opportunity, opp_id) if opp_id else None
+            if not fill.ok:
+                prop.status = "FAILED"
+                if opp is not None:
+                    await lifecycle.transition(s, opp, State.EXECUTION_FAILED, "EXECUTOR", {"error": fill.error, "order_id": order_id})
+            else:
+                price = c.market.price_usd or fill.fill_price_usd
+                pos = Position(token_id=token_id, opportunity_id=opp_id, mode=broker.mode, status="OPEN", qty_raw=str(fill.filled_out_raw),
+                               decimals=decimals, entry_price_usd=fill.fill_price_usd, cost_usd=fill.notional_usd, entry_fees_usd=fill.fee_usd,
+                               last_price_usd=price, last_price_at=datetime.now(UTC), high_water_price_usd=fill.fill_price_usd,
+                               stop_loss_price_usd=fill.fill_price_usd * (1 - cfg.stop_loss_pct / 100),
+                               take_profit_price_usd=fill.fill_price_usd * (1 + cfg.take_profit_pct / 100))
+                s.add(pos)
+                await s.flush()
+                if order_id:
+                    o = await s.get(Order, order_id)
+                    o.position_id = pos.id
+                prop.status, prop.position_id = "EXECUTED", pos.id
+                if broker.mode == "PAPER":
+                    acc = await paper_account(s, cfg.paper_starting_balance_usd)
+                    acc.cash_usd -= fill.notional_usd + fill.fee_usd
+                if opp is not None:
+                    await lifecycle.transition(s, opp, State.POSITION_OPEN, "EXECUTOR", {"position_id": pos.id, "order_id": order_id})
+        if fill.ok:
+            await self.svc.logger.log("INFO", "EXECUTOR", "position_opened",
+                                      f"{c.symbol}: BUY ${fill.notional_usd:.2f} @ ${fill.fill_price_usd:.8g} ({broker.mode}), fee ${fill.fee_usd:.4f}, impact {fill.price_impact_pct or 0:.2f}%",
+                                      {"order_id": order_id, "mode": broker.mode})
+            self.exec_fail_streak = 0
+        else:
+            await self.svc.logger.log("WARNING", "EXECUTOR", "execution_failed", f"{c.symbol}: BUY failed — {fill.error}", {"order_id": order_id})
+            # count only LIVE failures toward the halt breaker (paper price-impact declines are normal)
+            if not fill.extra.get("duplicate") and broker.mode == "LIVE":
+                self.exec_fail_streak += 1
+            if self.exec_fail_streak >= self.MAX_EXEC_FAIL_STREAK:
+                await self.kill_switch(f"{self.exec_fail_streak} consecutive execution failures ({broker.mode})", actor="SUPERVISOR", emergency=False)
+        return fill.ok
+
+    # ------------------------------------------------------------------ monitoring & exits
+    async def _fetch_prices(self, mints: list[str]) -> dict[str, float]:
+        prices: dict[str, float] = {}
+        try:
+            for m, v in (await self.svc.jupiter.prices(mints)).items():
+                prices[m] = float(v["usdPrice"])
+        except Exception as e:
+            await self.svc.logger.log("WARNING", self.name, "price_source_error", f"Jupiter price failed: {e}")
+        missing = [m for m in mints if m not in prices]
+        if missing:
+            try:
+                for m, pair in (await self.svc.dex.pairs_for_mints(missing)).items():
+                    p = parse_pair(pair).price_usd
+                    if p:
+                        prices[m] = p
+            except Exception as e:
+                await self.svc.logger.log("WARNING", self.name, "price_source_error", f"DexScreener price failed: {e}")
+        return prices
+
+    async def monitor_cycle(self) -> dict[str, Any]:
+        async with self._monitor_lock:
+            cfg = self.cfg
+            now = datetime.now(UTC)
+            async with self.svc.db.session() as s:
+                opens = list((await s.execute(select(Position).where(Position.status == "OPEN"))).scalars())
+            exits: list[tuple[int, str, float | None]] = []
+            if opens:
+                prices = await self._fetch_prices(sorted({p.token.mint for p in opens}))
+                async with self.svc.db.session() as s:
+                    for p0 in opens:
+                        p = await s.get(Position, p0.id)
+                        price = prices.get(p0.token.mint)
+                        if price is None:
+                            since = self.price_fail_since.setdefault(p.id, now)
+                            if (now - since).total_seconds() > cfg.stale_data_seconds:
+                                await self.svc.logger.risk_event("STALE_PRICE", "CRITICAL", f"No price for {p0.token.symbol} for {(now - since).total_seconds():.0f}s — stops cannot be evaluated", p.id)
+                            continue
+                        self.price_fail_since.pop(p.id, None)
+                        p.last_price_usd, p.last_price_at = price, now
+                        upd = self.svc.risk.evaluate_position(PositionView(
+                            id=p.id, entry_price=p.entry_price_usd, high_water=p.high_water_price_usd, stop_loss_price=p.stop_loss_price_usd,
+                            take_profit_price=p.take_profit_price_usd, trailing_active=p.trailing_active,
+                            trailing_stop_price=p.trailing_stop_price_usd, opened_at=_aware(p.created_at)), price, cfg, now)
+                        if upd.trailing_active and not p.trailing_active:
+                            await self.svc.logger.log("INFO", "RISK", "trailing_activated", f"{p0.token.symbol}: trailing stop activated at ${price:.8g}", {"position_id": p.id})
+                        p.high_water_price_usd, p.trailing_active, p.trailing_stop_price_usd = upd.high_water, upd.trailing_active, upd.trailing_stop_price
+                        if upd.exit_reason:
+                            exits.append((p.id, upd.exit_reason, price))
+            for pid, reason, price in exits:
+                await self.close_position(pid, reason, price)
+            # circuit breakers on the active mode
+            mode = (self.execution_broker() or self.svc.paper_broker).mode
+            try:
+                pf, extra = await self._portfolio(mode)
+                reason = self.svc.risk.check_circuit_breakers(pf, cfg)
+                if reason and not self.svc.risk.halted:
+                    await self.kill_switch(reason, actor="RISK", emergency=False)
+            except Exception as e:
+                await self.svc.logger.log("WARNING", self.name, "portfolio_error", f"portfolio evaluation failed: {e}")
+            self.monitor_count += 1
+            self.last_monitor_at = now
+            self.svc.risk.heartbeat()
+            return {"open": len(opens), "exits": len(exits)}
+
+    async def close_position(self, position_id: int, reason: str, price: float | None = None) -> bool:
+        cfg = self.cfg
+        async with self.svc.db.session() as s:
+            p = await s.get(Position, position_id)
+            if p is None or p.status != "OPEN":
+                return False
+            broker = self.broker_for(p.mode)
+            if broker is None:
+                await self.svc.logger.risk_event("EXIT_BLOCKED", "CRITICAL", f"Cannot exit {p.token.symbol}: {p.mode} broker unavailable", p.id)
+                return False
+            p.status = "CLOSING"
+            mint, decimals, qty, token_id, symbol = p.token.mint, p.decimals, int(p.qty_raw), p.token_id, p.token.symbol
+            n_attempts = (await s.execute(select(Order.id).where(Order.position_id == p.id, Order.side == "SELL"))).all()
+            s.add(TradeProposal(token_id=token_id, position_id=p.id, side="SELL", mode=p.mode, reason=reason, status="EXECUTED", decided_by="RISK",
+                                decided_at=datetime.now(UTC)))
+        try:
+            sol = await self.get_sol_price()
+            order_id, fill = await self.svc.executor.execute(broker, key=f"exit-{position_id}-{len(n_attempts) + 1}", side="SELL", token_id=token_id,
+                                                             mint=mint, decimals=decimals, cfg=cfg, sol_price=sol, mid_price=price, qty_raw=qty,
+                                                             position_id=position_id)
+        except Exception as e:
+            order_id, fill = None, Fill(ok=False, side="SELL", error=f"{type(e).__name__}: {e}")
+        async with self.svc.db.session() as s:
+            p = await s.get(Position, position_id)
+            if not fill.ok:
+                p.status = "OPEN"  # retry next monitor cycle
+                await self.svc.logger.risk_event("EXIT_FAILED", "WARNING", f"{symbol}: {reason} exit failed — {fill.error}; will retry", p.id)
+                return False
+            gross = fill.notional_usd or 0.0
+            p.status, p.closed_at, p.exit_reason = "CLOSED", datetime.now(UTC), reason
+            p.exit_price_usd, p.proceeds_usd, p.exit_fees_usd = fill.fill_price_usd, gross, fill.fee_usd
+            p.realized_pnl_usd = gross - fill.fee_usd - p.cost_usd - p.entry_fees_usd
+            if p.mode == "PAPER":
+                acc = await paper_account(s, cfg.paper_starting_balance_usd)
+                acc.cash_usd += gross - fill.fee_usd
+            if p.opportunity_id:
+                opp = await s.get(Opportunity, p.opportunity_id)
+                if opp is not None and opp.state == State.POSITION_OPEN.value:
+                    await lifecycle.transition(s, opp, State.POSITION_CLOSED, "EXECUTOR", {"reason": reason, "pnl_usd": p.realized_pnl_usd})
+            pnl = p.realized_pnl_usd
+        kind = {"STOP_LOSS": "STOP_LOSS_HIT", "TAKE_PROFIT": "TAKE_PROFIT_HIT", "TRAILING_STOP": "TRAILING_STOP_HIT"}.get(reason)
+        if kind:
+            await self.svc.logger.risk_event(kind, "INFO", f"{symbol}: {reason} exit, P&L ${pnl:+.2f}", position_id, {"pnl_usd": pnl})
+        await self.svc.logger.log("INFO", "EXECUTOR", "position_closed", f"{symbol}: SELL ({reason}) P&L ${pnl:+.2f}", {"position_id": position_id, "order_id": order_id})
+        return True
+
+    # ------------------------------------------------------------------ housekeeping
+    async def housekeeping(self) -> None:
+        now = datetime.now(UTC)
+        try:  # keeps SOL/USD fresh for the dashboard and exercises Jupiter health
+            await self.get_sol_price()
+        except Exception as e:
+            await self.svc.logger.log("WARNING", self.name, "price_source_error", f"SOL price refresh failed: {e}")
+        # expire stale proposals
+        async with self.svc.db.session() as s:
+            props = list((await s.execute(select(TradeProposal).where(TradeProposal.status == "PENDING", TradeProposal.expires_at.is_not(None)))).scalars())
+            for pr in props:
+                if _aware(pr.expires_at) < now:
+                    pr.status, pr.decided_at, pr.decided_by = "EXPIRED", now, "SUPERVISOR"
+                    if pr.opportunity_id:
+                        opp = await s.get(Opportunity, pr.opportunity_id)
+                        if opp and opp.state == State.AWAITING_APPROVAL.value:
+                            await lifecycle.transition(s, opp, State.EXPIRED, "SUPERVISOR", {"proposal_id": pr.id})
+            # persist integration health
+            for h in self.svc.health.items.values():
+                row = (await s.execute(select(ApiIntegration).where(ApiIntegration.name == h.name))).scalars().first()
+                if row is None:
+                    row = ApiIntegration(name=h.name, status=h.status)
+                    s.add(row)
+                row.status, row.requires_credentials, row.configured = h.status, h.requires_credentials, h.configured
+                row.last_ok_at, row.last_error_at, row.last_error = h.last_ok_at, h.last_error_at, h.last_error
+                row.last_latency_ms, row.success_count, row.error_count = h.last_latency_ms, h.success_count, h.error_count
+        # portfolio snapshot + metrics
+        for mode in {"PAPER", (self.execution_broker() or self.svc.paper_broker).mode}:
+            try:
+                await self.snapshot_portfolio(mode)
+            except Exception as e:
+                await self.svc.logger.log("WARNING", self.name, "snapshot_error", f"{mode} snapshot failed: {e}")
+        # agent liveness
+        for a in self.agents:
+            hb = a.stats.last_heartbeat
+            if a is self.svc.scout and hb and (now - hb).total_seconds() > 3 * self.cfg.scan_interval_seconds + 120:
+                await self.svc.logger.log("WARNING", self.name, "agent_stale", f"{a.name} heartbeat stale ({(now - hb).total_seconds():.0f}s)")
+        self.heartbeat()
+
+    async def snapshot_portfolio(self, mode: str) -> dict[str, Any]:
+        cash = await self.cash_usd(mode)
+        async with self.svc.db.session() as s:
+            pf, extra = await portfolio_state(s, mode, cash, self.cfg.token_cooldown_minutes)
+            closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at))).scalars())
+            m = metrics_from_closed(closed)
+            s.add(PortfolioSnapshot(mode=mode, cash_usd=cash, positions_value_usd=pf.exposure_usd, equity_usd=pf.equity_usd,
+                                    realized_pnl_usd=m["realized_pnl_usd"], unrealized_pnl_usd=extra["unrealized_pnl_usd"], open_positions=pf.open_positions))
+            row = (await s.execute(select(PerformanceMetric).where(PerformanceMetric.mode == mode, PerformanceMetric.period == "all"))).scalars().first()
+            if row is None:
+                s.add(PerformanceMetric(mode=mode, period="all", metrics=m))
+            else:
+                row.metrics = m
+        return {"equity": pf.equity_usd}
+
+    # ------------------------------------------------------------------ control actions
+    async def kill_switch(self, reason: str, actor: str = "USER", emergency: bool = True) -> dict[str, Any]:
+        self.svc.risk.halt(reason)
+        await self.svc.config.set_runtime(halted=True, halt_reason=reason)
+        await self.svc.logger.risk_event("KILL_SWITCH" if emergency else "TRADING_HALTED", "CRITICAL", f"{actor}: {reason}")
+        closed = 0
+        if emergency and self.cfg.emergency_action == EmergencyAction.CLOSE_ALL:
+            async with self.svc.db.session() as s:
+                ids = list((await s.execute(select(Position.id).where(Position.status == "OPEN"))).scalars())
+            for pid in ids:
+                if await self.close_position(pid, "EMERGENCY"):
+                    closed += 1
+        return {"halted": True, "reason": reason, "closed_positions": closed}
+
+    async def resume(self, actor: str = "USER") -> None:
+        self.svc.risk.resume()
+        await self.svc.config.set_runtime(halted=False, halt_reason=None)
+        await self.svc.logger.log("WARNING", self.name, "trading_resumed", f"Trading resumed by {actor}")
+
+    async def set_mode(self, mode: TradingMode, actor: str = "USER") -> TradingConfig:
+        if mode == TradingMode.LIVE:
+            raise ValueError("use authorize_live() to enable LIVE mode")
+        cfg = await self.svc.config.update_trading({"mode": mode.value}, actor)
+        if self.svc.config.runtime.get("live_authorized") and mode == TradingMode.PAPER:
+            await self.svc.config.set_runtime(live_authorized=False)
+        await self.svc.logger.log("WARNING", self.name, "mode_changed", f"Trading mode set to {mode.value} by {actor}")
+        return cfg
+
+    async def _init_live_broker(self) -> None:
+        signer = WalletSigner.from_file(self.svc.settings.wallet_keypair_path)
+        self.live_broker = LiveBroker(self.svc.jupiter, self.svc.rpc, signer)
+        self.svc.health.get("trading_wallet").ok(0)
+
+    async def _live_preflight(self) -> dict[str, Any]:
+        assert self.live_broker is not None
+        lamports = await self.live_broker.sol_balance()
+        await self.get_sol_price()
+        await self.svc.rpc.get_block_height()
+        min_l = int((self.cfg.min_sol_reserve + 0.01) * LAMPORTS_PER_SOL)
+        if lamports < min_l:
+            raise RuntimeError(f"wallet balance {lamports / LAMPORTS_PER_SOL:.4f} SOL below required {min_l / LAMPORTS_PER_SOL:.4f} SOL")
+        return {"wallet": self.live_broker.wallet, "sol_balance": lamports / LAMPORTS_PER_SOL, "sol_price": self.sol_price}
+
+    async def authorize_live(self, confirmation: str, actor: str = "USER") -> dict[str, Any]:
+        if not self.svc.settings.live_trading_enabled:
+            raise PermissionError("LIVE_TRADING_ENABLED is false in the server environment")
+        if confirmation.strip() != LIVE_CONFIRMATION_PHRASE:
+            raise PermissionError("confirmation phrase mismatch")
+        try:
+            await self._init_live_broker()
+            pre = await self._live_preflight()
+        except (WalletError, RuntimeError) as e:
+            self.live_broker = None
+            await self.svc.logger.risk_event("LIVE_PREFLIGHT_FAILED", "WARNING", str(e))
+            raise PermissionError(f"preflight failed: {e}") from None
+        except Exception as e:
+            self.live_broker = None
+            raise PermissionError(f"preflight failed: {type(e).__name__}") from None
+        await self.svc.config.update_trading({"mode": TradingMode.LIVE.value}, actor, allow_live=True)
+        await self.svc.config.set_runtime(live_authorized=True)
+        await self.svc.logger.risk_event("LIVE_AUTHORIZED", "CRITICAL", f"LIVE trading authorized by {actor} for wallet {pre['wallet']}", data=pre)
+        return pre
+
+    async def revoke_live(self, actor: str = "USER") -> None:
+        await self.svc.config.set_runtime(live_authorized=False)
+        if self.cfg.mode == TradingMode.LIVE:
+            await self.svc.config.update_trading({"mode": TradingMode.PAPER.value}, actor)
+        await self.svc.logger.risk_event("LIVE_REVOKED", "WARNING", f"LIVE trading revoked by {actor}; new entries use PAPER. Live positions remain monitored.")
+
+    async def decide_proposal(self, prop_id: int, approve: bool, actor: str = "USER") -> dict[str, Any]:
+        async with self.svc.db.session() as s:
+            prop = await s.get(TradeProposal, prop_id)
+            if prop is None:
+                raise LookupError("proposal not found")
+            if prop.status != "PENDING":
+                raise ValueError(f"proposal is {prop.status}")
+            if prop.expires_at and _aware(prop.expires_at) < datetime.now(UTC):
+                raise ValueError("proposal expired")
+            tok = await s.get(Token, prop.token_id)
+            opp = await s.get(Opportunity, prop.opportunity_id) if prop.opportunity_id else None
+            if not approve:
+                prop.status, prop.decided_at, prop.decided_by = "REJECTED", datetime.now(UTC), actor
+                if opp is not None:
+                    await lifecycle.transition(s, opp, State.USER_REJECTED, actor, {"proposal_id": prop_id})
+                return {"status": "REJECTED"}
+            mint = tok.mint
+            chk = await s.get(SecurityCheck, opp.security_check_id) if opp and opp.security_check_id else None
+            ana = await s.get(AnalysisResult, opp.analysis_id) if opp and opp.analysis_id else None
+        # fresh market data + full risk re-check before executing an approved proposal
+        pairs = await self.svc.dex.pairs_for_mints([mint])
+        if mint not in pairs or chk is None or ana is None:
+            raise ValueError("fresh market data or analysis unavailable; cannot execute")
+        pair = pairs[mint]
+        base = pair.get("baseToken") or {}
+        c = Candidate(mint=mint, symbol=base.get("symbol"), name=base.get("name"), discovery_source="approval", market=parse_pair(pair))
+        sec = SecurityReport(mint=mint, verdict=Verdict(chk.verdict), reasons=chk.reasons, verified_facts=chk.verified_facts)
+        ar = AnalysisReport(mint=mint, score=ana.score, tier=Tier(ana.tier), confidence=ana.confidence,
+                            factors=[FactorScore(**f) for f in (ana.factors or {}).values()], explanation=ana.explanation)
+        broker = self.execution_broker()
+        pf, _ = await self._portfolio(broker.mode if broker else "PAPER")
+        dec = self.svc.risk.approve_entry(c, sec, ar, pf, self.cfg)
+        if dec.status.value != "APPROVED":
+            async with self.svc.db.session() as s:
+                prop = await s.get(TradeProposal, prop_id)
+                prop.status, prop.decided_at, prop.decided_by = "RISK_REJECTED", datetime.now(UTC), "RISK"
+                opp = await s.get(Opportunity, prop.opportunity_id) if prop.opportunity_id else None
+                if opp is not None:
+                    await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": dec.reasons, "stage": "approval_recheck"})
+            return {"status": "RISK_REJECTED", "reasons": dec.reasons}
+        async with self.svc.db.session() as s:
+            prop = await s.get(TradeProposal, prop_id)
+            prop.size_usd = min(prop.size_usd or dec.size_usd, dec.size_usd)
+        ok = await self._execute_entry(prop_id, c, by=actor)
+        return {"status": "EXECUTED" if ok else "FAILED"}
+
+    # ------------------------------------------------------------------ status
+    def status(self) -> dict[str, Any]:
+        rt = self.svc.config.runtime
+        return {
+            "running": bool(self._tasks) and not self._stopping.is_set(),
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "mode": self.cfg.mode.value,
+            "execution_mode": (self.execution_broker().mode if self.execution_broker() else None),
+            "autonomous": self.cfg.autonomous,
+            "halted": self.svc.risk.halted,
+            "halt_reason": self.svc.risk.halt_reason,
+            "live_trading_enabled_env": self.svc.settings.live_trading_enabled,
+            "live_authorized": bool(rt.get("live_authorized")),
+            "live_wallet": self.live_broker.wallet if self.live_broker else None,
+            "scan_count": self.scan_count,
+            "monitor_count": self.monitor_count,
+            "last_scan_at": self.last_scan_at.isoformat() if self.last_scan_at else None,
+            "last_monitor_at": self.last_monitor_at.isoformat() if self.last_monitor_at else None,
+            "sol_price_usd": self.sol_price,
+            "logger_write_failures": self.svc.logger.write_failures,
+        }
+
+    def agent_cards(self) -> list[dict[str, Any]]:
+        self.stats.extra.update({"scan_count": self.scan_count, "monitor_count": self.monitor_count})
+        return [a.stats.to_dict() for a in self.agents]
+
+
+__all__ = ["LIVE_CONFIRMATION_PHRASE", "Supervisor", "position_value"]

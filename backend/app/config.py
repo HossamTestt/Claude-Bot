@@ -1,0 +1,66 @@
+"""Environment / infrastructure settings.
+
+Secrets and infrastructure come from the environment (or a .env file).
+Tunable *trading* parameters live in the database (see app/schemas/config.py)
+so they can be changed from the dashboard without a restart.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- core ---
+    environment: str = "development"
+    database_url: str = "sqlite+aiosqlite:///./grokbot.db"
+    api_key: SecretStr = Field(default=SecretStr(""), description="Bearer token for /api/v1")
+    cors_origins: str = "http://localhost:3000"
+    log_level: str = "INFO"
+    log_json: bool = True
+    supervisor_autostart: bool = True
+
+    # --- market data ---
+    dexscreener_base_url: str = "https://api.dexscreener.com"
+    rugcheck_base_url: str = "https://api.rugcheck.xyz"
+    jupiter_base_url: str = "https://lite-api.jup.ag"
+    jupiter_api_key: SecretStr = SecretStr("")
+    solana_rpc_urls: str = "https://api.mainnet-beta.solana.com"
+
+    # --- live trading gates ---
+    live_trading_enabled: bool = False
+    wallet_keypair_path: str = ""
+
+    # --- optional AI advisory ---
+    ai_advisor_enabled: bool = False
+    ai_advisor_model: str = "claude-opus-5-5"
+
+    @field_validator("log_level")
+    @classmethod
+    def _upper(cls, v: str) -> str:
+        return v.upper()
+
+    @property
+    def rpc_url_list(self) -> list[str]:
+        return [u.strip() for u in self.solana_rpc_urls.split(",") if u.strip()]
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [u.strip() for u in self.cors_origins.split(",") if u.strip()]
+
+    def validate_for_startup(self) -> None:
+        key = self.api_key.get_secret_value()
+        if len(key) < 32:
+            raise RuntimeError(
+                "API_KEY must be set to a random string of at least 32 characters "
+                "(e.g. `python -c \"import secrets;print(secrets.token_urlsafe(48))\"`)."
+            )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

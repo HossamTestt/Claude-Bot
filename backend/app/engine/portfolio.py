@@ -1,0 +1,107 @@
+"""Portfolio accounting & performance metrics (computed from persisted records)."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, time
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.risk import PortfolioState
+from app.db.models import Order, PaperAccount, Position, PortfolioSnapshot
+
+
+def day_start(now: datetime | None = None) -> datetime:
+    now = now or datetime.now(UTC)
+    return datetime.combine(now.date(), time.min, tzinfo=UTC)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt
+
+
+async def paper_account(s: AsyncSession, starting_balance: float) -> PaperAccount:
+    acc = (await s.execute(select(PaperAccount).where(PaperAccount.active.is_(True)).order_by(PaperAccount.id.desc()))).scalars().first()
+    if acc is None:
+        acc = PaperAccount(starting_balance_usd=starting_balance, cash_usd=starting_balance, active=True)
+        s.add(acc)
+        await s.flush()
+    return acc
+
+
+def position_value(p: Position) -> float:
+    price = p.last_price_usd if p.last_price_usd is not None else p.entry_price_usd
+    return int(p.qty_raw) / 10**p.decimals * price
+
+
+async def open_positions(s: AsyncSession, mode: str) -> list[Position]:
+    return list((await s.execute(select(Position).where(Position.mode == mode, Position.status.in_(("OPEN", "CLOSING"))))).scalars())
+
+
+def metrics_from_closed(closed: list[Position]) -> dict[str, Any]:
+    pnl = [p.realized_pnl_usd or 0.0 for p in closed]
+    wins = [x for x in pnl if x > 0]
+    losses = [x for x in pnl if x <= 0]
+    gross_win, gross_loss = sum(wins), -sum(losses)
+    # equity curve over realized P&L, in close order, for max drawdown
+    peak = cur = 0.0
+    max_dd = 0.0
+    for x in pnl:
+        cur += x
+        peak = max(peak, cur)
+        max_dd = max(max_dd, peak - cur)
+    best = max(closed, key=lambda p: p.realized_pnl_usd or 0, default=None)
+    worst = min(closed, key=lambda p: p.realized_pnl_usd or 0, default=None)
+    return {
+        "total_trades": len(closed),
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate": round(len(wins) / len(closed), 4) if closed else None,
+        "realized_pnl_usd": round(sum(pnl), 4),
+        "profit_factor": round(gross_win / gross_loss, 4) if gross_loss > 0 else (None if not wins else "inf"),
+        "avg_win_usd": round(gross_win / len(wins), 4) if wins else None,
+        "avg_loss_usd": round(-gross_loss / len(losses), 4) if losses else None,
+        "best_trade": {"id": best.id, "symbol": best.token.symbol, "pnl_usd": best.realized_pnl_usd} if best else None,
+        "worst_trade": {"id": worst.id, "symbol": worst.token.symbol, "pnl_usd": worst.realized_pnl_usd} if worst else None,
+        "max_drawdown_realized_usd": round(max_dd, 4),
+        "total_fees_usd": round(sum((p.entry_fees_usd or 0) + (p.exit_fees_usd or 0) for p in closed), 4),
+    }
+
+
+def consecutive_losses(closed_desc: list[Position]) -> int:
+    n = 0
+    for p in closed_desc:
+        if (p.realized_pnl_usd or 0) <= 0:
+            n += 1
+        else:
+            break
+    return n
+
+
+async def portfolio_state(s: AsyncSession, mode: str, cash_usd: float, cooldown_minutes: float, now: datetime | None = None) -> tuple[PortfolioState, dict[str, Any]]:
+    now = now or datetime.now(UTC)
+    ds = day_start(now)
+    opens = await open_positions(s, mode)
+    exposure = sum(position_value(p) for p in opens)
+    unrealized = sum(position_value(p) - p.cost_usd for p in opens)
+    equity = cash_usd + exposure
+    closed_today = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED", Position.closed_at >= ds))).scalars())
+    realized_today = sum(p.realized_pnl_usd or 0 for p in closed_today)
+    # day-start equity reconstructed from today's activity: equity now minus today's P&L
+    unrealized_opened_today = sum(position_value(p) - p.cost_usd for p in opens if _aware(p.created_at) >= ds)
+    snap = (await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode, PortfolioSnapshot.created_at < ds)
+                            .order_by(PortfolioSnapshot.created_at.desc()).limit(1))).scalars().first()
+    day_start_equity = snap.equity_usd if snap else equity - realized_today - unrealized_opened_today
+    trades_today = (await s.execute(select(func.count(Order.id)).where(Order.mode == mode, Order.side == "BUY", Order.status == "FILLED", Order.created_at >= ds))).scalar_one()
+    recent_closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at.desc()).limit(50))).scalars())
+    cooldown_cut = now.timestamp() - cooldown_minutes * 60
+    cooldown = {p.token.mint for p in recent_closed if p.closed_at and _aware(p.closed_at).timestamp() >= cooldown_cut}
+    pf = PortfolioState(
+        equity_usd=equity, cash_usd=cash_usd, exposure_usd=exposure, open_positions=len(opens),
+        day_start_equity_usd=day_start_equity, trades_today=int(trades_today),
+        consecutive_losses=consecutive_losses(recent_closed), held_mints={p.token.mint for p in opens}, cooldown_mints=cooldown,
+    )
+    extra = {"unrealized_pnl_usd": unrealized, "realized_today_usd": realized_today}
+    return pf, extra

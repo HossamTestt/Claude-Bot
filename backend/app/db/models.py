@@ -1,0 +1,293 @@
+"""SQLAlchemy 2.x ORM models.
+
+USD values/prices: double precision. On-chain token amounts: exact integers (raw units, stored
+as strings where they can exceed 64-bit, e.g. 1e18-supply tokens).
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {dict[str, Any]: JSON, list[Any]: JSON}
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class Token(Base, TimestampMixin):
+    __tablename__ = "tokens"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mint: Mapped[str] = mapped_column(String(64), unique=True)
+    symbol: Mapped[str | None] = mapped_column(String(64))
+    name: Mapped[str | None] = mapped_column(String(256))
+    decimals: Mapped[int | None] = mapped_column(Integer)
+    pair_address: Mapped[str | None] = mapped_column(String(64))
+    dex_id: Mapped[str | None] = mapped_column(String(64))
+    pair_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    discovery_source: Mapped[str | None] = mapped_column(String(64))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class MarketSnapshot(Base, TimestampMixin):
+    __tablename__ = "market_snapshots"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(32))
+    price_usd: Mapped[float | None] = mapped_column(Float)
+    liquidity_usd: Mapped[float | None] = mapped_column(Float)
+    market_cap_usd: Mapped[float | None] = mapped_column(Float)
+    fdv_usd: Mapped[float | None] = mapped_column(Float)
+    volume_m5: Mapped[float | None] = mapped_column(Float)
+    volume_h1: Mapped[float | None] = mapped_column(Float)
+    volume_h24: Mapped[float | None] = mapped_column(Float)
+    buys_m5: Mapped[int | None] = mapped_column(Integer)
+    sells_m5: Mapped[int | None] = mapped_column(Integer)
+    buys_h1: Mapped[int | None] = mapped_column(Integer)
+    sells_h1: Mapped[int | None] = mapped_column(Integer)
+    buys_h24: Mapped[int | None] = mapped_column(Integer)
+    sells_h24: Mapped[int | None] = mapped_column(Integer)
+    price_change_m5: Mapped[float | None] = mapped_column(Float)
+    price_change_h1: Mapped[float | None] = mapped_column(Float)
+    price_change_h24: Mapped[float | None] = mapped_column(Float)
+    holder_count: Mapped[int | None] = mapped_column(Integer)
+    __table_args__ = (Index("ix_snap_token_time", "token_id", "created_at"),)
+
+
+class AgentRun(Base, TimestampMixin):
+    __tablename__ = "agent_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    agent: Mapped[str] = mapped_column(String(32), index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16))  # ok | error
+    items_in: Mapped[int] = mapped_column(Integer, default=0)
+    items_out: Mapped[int] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class SecurityCheck(Base, TimestampMixin):
+    __tablename__ = "security_checks"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), index=True)
+    verdict: Mapped[str] = mapped_column(String(16))  # PASS | REJECT | REVIEW
+    reasons: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    risk_indicators: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    verified_facts: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    unavailable: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    sources: Mapped[list[Any]] = mapped_column(JSON, default=list)
+
+
+class AnalysisResult(Base, TimestampMixin):
+    __tablename__ = "analysis_results"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), index=True)
+    snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id", ondelete="SET NULL"))
+    score: Mapped[float] = mapped_column(Float)
+    tier: Mapped[str] = mapped_column(String(16))  # REJECT | WATCHLIST | OPPORTUNITY | HIGH_PRIORITY
+    confidence: Mapped[float] = mapped_column(Float)
+    factors: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    warnings: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    ai_review: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class Opportunity(Base, TimestampMixin):
+    __tablename__ = "opportunities"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), index=True)
+    state: Mapped[str] = mapped_column(String(32), index=True)
+    score: Mapped[float | None] = mapped_column(Float)
+    tier: Mapped[str | None] = mapped_column(String(16))
+    security_check_id: Mapped[int | None] = mapped_column(ForeignKey("security_checks.id", ondelete="SET NULL"))
+    analysis_id: Mapped[int | None] = mapped_column(ForeignKey("analysis_results.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    token: Mapped[Token] = relationship(lazy="joined")
+
+
+class LifecycleEvent(Base, TimestampMixin):
+    __tablename__ = "lifecycle_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    opportunity_id: Mapped[int] = mapped_column(ForeignKey("opportunities.id", ondelete="CASCADE"), index=True)
+    from_state: Mapped[str | None] = mapped_column(String(32))
+    to_state: Mapped[str] = mapped_column(String(32))
+    actor: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class TradeProposal(Base, TimestampMixin):
+    __tablename__ = "trade_proposals"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    opportunity_id: Mapped[int | None] = mapped_column(ForeignKey("opportunities.id", ondelete="SET NULL"), index=True)
+    position_id: Mapped[int | None] = mapped_column(ForeignKey("positions.id", ondelete="SET NULL"))
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"))
+    side: Mapped[str] = mapped_column(String(8))  # BUY | SELL
+    mode: Mapped[str] = mapped_column(String(16))
+    size_usd: Mapped[float | None] = mapped_column(Float)
+    reason: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24), index=True)  # PENDING|APPROVED|REJECTED|EXPIRED|EXECUTED|FAILED|RISK_REJECTED
+    risk_decision: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(32))
+
+
+class Order(Base, TimestampMixin):
+    __tablename__ = "orders"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    proposal_id: Mapped[int | None] = mapped_column(ForeignKey("trade_proposals.id", ondelete="SET NULL"))
+    position_id: Mapped[int | None] = mapped_column(ForeignKey("positions.id", ondelete="SET NULL"), index=True)
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"))
+    side: Mapped[str] = mapped_column(String(8))
+    mode: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(24), index=True)  # PENDING|SUBMITTED|FILLED|FAILED
+    input_mint: Mapped[str] = mapped_column(String(64))
+    output_mint: Mapped[str] = mapped_column(String(64))
+    in_amount_raw: Mapped[str] = mapped_column(String(40))
+    quoted_out_raw: Mapped[str | None] = mapped_column(String(40))
+    filled_out_raw: Mapped[str | None] = mapped_column(String(40))
+    slippage_bps: Mapped[int] = mapped_column(Integer)
+    price_impact_pct: Mapped[float | None] = mapped_column(Float)
+    fill_price_usd: Mapped[float | None] = mapped_column(Float)
+    notional_usd: Mapped[float | None] = mapped_column(Float)
+    fee_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    slippage_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    quote: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Transaction(Base, TimestampMixin):
+    __tablename__ = "transactions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    signature: Mapped[str] = mapped_column(String(128), unique=True)
+    status: Mapped[str] = mapped_column(String(16))  # SIMULATED|SUBMITTED|CONFIRMED|FAILED|EXPIRED
+    fee_lamports: Mapped[int | None] = mapped_column(BigInteger)
+    last_valid_block_height: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class Position(Base, TimestampMixin):
+    __tablename__ = "positions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), index=True)
+    opportunity_id: Mapped[int | None] = mapped_column(ForeignKey("opportunities.id", ondelete="SET NULL"))
+    mode: Mapped[str] = mapped_column(String(16), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)  # OPEN | CLOSING | CLOSED
+    qty_raw: Mapped[str] = mapped_column(String(40))
+    decimals: Mapped[int] = mapped_column(Integer)
+    entry_price_usd: Mapped[float] = mapped_column(Float)
+    cost_usd: Mapped[float] = mapped_column(Float)
+    entry_fees_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    last_price_usd: Mapped[float | None] = mapped_column(Float)
+    last_price_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    high_water_price_usd: Mapped[float] = mapped_column(Float)
+    stop_loss_price_usd: Mapped[float] = mapped_column(Float)
+    take_profit_price_usd: Mapped[float | None] = mapped_column(Float)
+    trailing_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    trailing_stop_price_usd: Mapped[float | None] = mapped_column(Float)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exit_price_usd: Mapped[float | None] = mapped_column(Float)
+    proceeds_usd: Mapped[float | None] = mapped_column(Float)
+    exit_fees_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    realized_pnl_usd: Mapped[float | None] = mapped_column(Float)
+    exit_reason: Mapped[str | None] = mapped_column(String(32))
+    token: Mapped[Token] = relationship(lazy="joined")
+
+
+class PaperAccount(Base, TimestampMixin):
+    __tablename__ = "paper_accounts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    starting_balance_usd: Mapped[float] = mapped_column(Float)
+    cash_usd: Mapped[float] = mapped_column(Float)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class PortfolioSnapshot(Base, TimestampMixin):
+    __tablename__ = "portfolio_snapshots"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), index=True)
+    cash_usd: Mapped[float] = mapped_column(Float)
+    positions_value_usd: Mapped[float] = mapped_column(Float)
+    equity_usd: Mapped[float] = mapped_column(Float)
+    realized_pnl_usd: Mapped[float] = mapped_column(Float)
+    unrealized_pnl_usd: Mapped[float] = mapped_column(Float)
+    open_positions: Mapped[int] = mapped_column(Integer)
+
+
+class RiskEvent(Base, TimestampMixin):
+    __tablename__ = "risk_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(48), index=True)
+    severity: Mapped[str] = mapped_column(String(16))
+    position_id: Mapped[int | None] = mapped_column(ForeignKey("positions.id", ondelete="SET NULL"))
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class SystemLog(Base, TimestampMixin):
+    __tablename__ = "system_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    level: Mapped[str] = mapped_column(String(10), index=True)
+    agent: Mapped[str] = mapped_column(String(32), index=True)
+    event: Mapped[str] = mapped_column(String(64), index=True)
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class ApiIntegration(Base):
+    __tablename__ = "api_integrations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(32), unique=True)
+    status: Mapped[str] = mapped_column(String(24))  # OK | DEGRADED | DOWN | UNCONFIGURED | UNKNOWN
+    requires_credentials: Mapped[bool] = mapped_column(Boolean, default=False)
+    configured: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    success_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ConfigEntry(Base):
+    __tablename__ = "config_entries"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(32))
+
+
+class PerformanceMetric(Base, TimestampMixin):
+    __tablename__ = "performance_metrics"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16))
+    period: Mapped[str] = mapped_column(String(16))  # e.g. 2026-12-17 or "all"
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON)
+    __table_args__ = (UniqueConstraint("mode", "period", name="uq_perf_mode_period"),)

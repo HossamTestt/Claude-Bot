@@ -1,0 +1,19 @@
+/** Backend paths the dashboard proxy is allowed to forward (everything else → 404). */
+const ALLOWED: RegExp[] = [
+  /^dashboard$/,
+  /^trades$/,
+  /^positions$/,
+  /^logs$/,
+  /^performance$/,
+  /^integrations$/,
+  /^config$/,
+  /^opportunities\/\d+\/timeline$/,
+  /^control\/(kill-switch|resume|mode|scan-now|live\/authorize|live\/revoke)$/,
+  /^proposals\/\d+\/(approve|reject)$/,
+  /^positions\/\d+\/close$/,
+];
+
+export function isAllowedPath(path: string): boolean {
+  if (path.includes("..") || path.includes("//")) return false;
+  return ALLOWED.some((re) => re.test(path));
+}

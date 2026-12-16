@@ -1,0 +1,232 @@
+export type Mode = "PAPER" | "APPROVAL" | "LIVE";
+
+export interface AgentCard {
+  name: string;
+  code: string;
+  role: string;
+  status: string;
+  last_activity: string | null;
+  last_heartbeat: string | null;
+  last_error: string | null;
+  tasks_completed: number;
+  errors: number;
+  items_processed: number;
+  success_rate: number | null;
+  avg_ms: number | null;
+  [k: string]: unknown;
+}
+
+export interface Status {
+  running: boolean;
+  started_at: string | null;
+  mode: Mode;
+  execution_mode: string | null;
+  autonomous: boolean;
+  halted: boolean;
+  halt_reason: string | null;
+  live_trading_enabled_env: boolean;
+  live_authorized: boolean;
+  live_wallet: string | null;
+  scan_count: number;
+  monitor_count: number;
+  last_scan_at: string | null;
+  last_monitor_at: string | null;
+  sol_price_usd: number | null;
+}
+
+export interface Portfolio {
+  mode: string;
+  unavailable?: string;
+  cash_usd?: number;
+  equity_usd?: number;
+  exposure_usd?: number;
+  unrealized_pnl_usd?: number;
+  realized_today_usd?: number;
+  day_start_equity_usd?: number;
+  daily_drawdown_pct?: number;
+  open_positions?: number;
+  trades_today?: number;
+  consecutive_losses?: number;
+}
+
+export interface Risk {
+  unavailable?: string;
+  exposure_pct?: number;
+  max_exposure_pct?: number;
+  exposure_capacity_usd?: number;
+  daily_drawdown_pct?: number;
+  max_daily_drawdown_pct?: number;
+  positions_capacity?: number;
+  max_open_positions?: number;
+  trades_capacity?: number;
+  consecutive_losses?: number;
+  max_consecutive_losses?: number;
+  stop_loss_pct?: number;
+  take_profit_pct?: number;
+  trailing_activation_pct?: number;
+  trailing_distance_pct?: number;
+  max_position_pct?: number;
+  halted: boolean;
+  halt_reason: string | null;
+}
+
+export interface PositionRow {
+  id: number;
+  symbol: string | null;
+  mint: string;
+  mode: string;
+  status: string;
+  qty: number;
+  entry_price_usd: number;
+  last_price_usd: number | null;
+  last_price_at: string | null;
+  cost_usd: number;
+  value_usd: number;
+  unrealized_pnl_usd: number | null;
+  unrealized_pnl_pct: number | null;
+  stop_loss_price_usd: number;
+  take_profit_price_usd: number | null;
+  trailing_active: boolean;
+  trailing_stop_price_usd: number | null;
+  opened_at: string | null;
+  exit_reason: string | null;
+  realized_pnl_usd: number | null;
+}
+
+export interface FlowRow {
+  opportunity_id: number;
+  mint: string;
+  symbol: string | null;
+  state: string;
+  score: number | null;
+  tier: string | null;
+  discovered_at: string | null;
+  source: string | null;
+  age_minutes: number | null;
+  price_usd: number | null;
+  liquidity_usd: number | null;
+  market_cap_usd: number | null;
+  volume_h1: number | null;
+  volume_h24: number | null;
+  price_change_h1: number | null;
+}
+
+export interface FilterRow {
+  id: number;
+  symbol: string | null;
+  mint: string;
+  verdict: "PASS" | "REJECT" | "REVIEW";
+  reasons: string[];
+  risk_indicators: string[];
+  facts: Record<string, unknown>;
+  unavailable: string[];
+  at: string | null;
+}
+
+export interface Factor {
+  name: string;
+  score: number | null;
+  weight: number;
+  value: unknown;
+  note: string;
+}
+
+export interface AnalystRow {
+  id: number;
+  symbol: string | null;
+  mint: string;
+  score: number;
+  tier: string;
+  confidence: number;
+  factors: Record<string, Factor>;
+  explanation: string;
+  warnings: string[];
+  ai_review: { status: string; veto?: boolean; concerns?: string[]; summary?: string; error?: string } | null;
+  at: string | null;
+}
+
+export interface LogRow {
+  id: number;
+  level: string;
+  agent: string;
+  event: string;
+  message: string;
+  at: string | null;
+}
+
+export interface Proposal {
+  id: number;
+  symbol: string | null;
+  mint: string;
+  side: string;
+  size_usd: number | null;
+  mode: string;
+  expires_at: string | null;
+  created_at: string | null;
+}
+
+export interface Performance {
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number | null;
+  realized_pnl_usd: number;
+  unrealized_pnl_usd?: number | null;
+  profit_factor: number | string | null;
+  best_trade: { id: number; symbol: string; pnl_usd: number } | null;
+  worst_trade: { id: number; symbol: string; pnl_usd: number } | null;
+  max_drawdown_realized_usd: number;
+  max_drawdown_equity_pct: number | null;
+  total_fees_usd: number;
+}
+
+export interface Integration {
+  name: string;
+  status: string;
+  configured: boolean;
+  requires_credentials: boolean;
+  last_ok_at: string | null;
+  last_error: string | null;
+  latency_ms: number | null;
+  success_count: number;
+  error_count: number;
+}
+
+export interface Dashboard {
+  generated_at: string;
+  status: Status;
+  agents: AgentCard[];
+  portfolio: Portfolio;
+  risk: Risk;
+  positions: PositionRow[];
+  market_flow: FlowRow[];
+  filter: { counts: Record<string, number>; recent: FilterRow[] };
+  analyst: AnalystRow[];
+  proposals: Proposal[];
+  logs: LogRow[];
+  risk_events: { id: number; kind: string; severity: string; message: string; at: string | null }[];
+  performance: Performance;
+  equity_curve: { t: string | null; equity: number }[];
+  integrations: Integration[];
+  config: Record<string, unknown>;
+}
+
+export interface TradeRow {
+  id: number;
+  at: string | null;
+  symbol: string | null;
+  mint: string;
+  side: string;
+  mode: string;
+  status: string;
+  notional_usd: number | null;
+  fill_price_usd: number | null;
+  fee_usd: number;
+  slippage_cost_usd: number;
+  price_impact_pct: number | null;
+  attempts: number;
+  error: string | null;
+  position: { realized_pnl_usd: number | null; exit_reason: string | null; status: string } | null;
+  transactions: { signature: string; status: string }[];
+  route: string[] | null;
+}

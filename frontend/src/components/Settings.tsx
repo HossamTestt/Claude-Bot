@@ -1,0 +1,209 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
+import type { Dashboard } from "@/lib/types";
+import { Panel } from "./ui";
+
+type Cfg = Record<string, unknown> & { filters: Record<string, unknown>; weights: Record<string, number> };
+
+interface FieldDef {
+  key: string;
+  label: string;
+  group?: "filters";
+  step?: number;
+  hint?: string;
+}
+
+const SECTIONS: { title: string; fields: FieldDef[] }[] = [
+  { title: "Scoring", fields: [
+    { key: "min_score", label: "Min score to trade", hint: "0–100" },
+    { key: "watchlist_score", label: "Watchlist score" },
+    { key: "high_priority_score", label: "High-priority score" },
+    { key: "min_confidence", label: "Min confidence", step: 0.05, hint: "0–1" },
+  ] },
+  { title: "Position sizing & exits", fields: [
+    { key: "max_position_pct", label: "Max position % equity", step: 0.1 },
+    { key: "max_position_usd", label: "Max position $" },
+    { key: "stop_loss_pct", label: "Stop-loss %", step: 0.5 },
+    { key: "take_profit_pct", label: "Take-profit %", step: 0.5 },
+    { key: "trailing_activation_pct", label: "Trailing activation %", step: 0.5 },
+    { key: "trailing_distance_pct", label: "Trailing distance %", step: 0.5 },
+    { key: "max_hold_minutes", label: "Max hold (min)" },
+  ] },
+  { title: "Risk limits", fields: [
+    { key: "max_open_positions", label: "Max open positions" },
+    { key: "max_portfolio_exposure_pct", label: "Max exposure %", step: 0.5 },
+    { key: "max_daily_drawdown_pct", label: "Max daily drawdown %", step: 0.5 },
+    { key: "max_consecutive_losses", label: "Max consecutive losses" },
+    { key: "max_daily_trades", label: "Max trades / day" },
+    { key: "max_slippage_bps", label: "Max slippage (bps)" },
+    { key: "max_price_impact_pct", label: "Max price impact %", step: 0.1 },
+    { key: "max_pool_share_pct", label: "Max % of pool liquidity", step: 0.1 },
+  ] },
+  { title: "Security filter", fields: [
+    { key: "min_liquidity_usd", label: "Min liquidity $", group: "filters" },
+    { key: "max_top10_holder_pct", label: "Max top-10 holders %", group: "filters" },
+    { key: "max_single_holder_pct", label: "Max single holder %", group: "filters" },
+    { key: "min_lp_locked_pct", label: "Min LP locked/burnt %", group: "filters" },
+    { key: "min_token_age_minutes", label: "Min token age (min)", group: "filters" },
+    { key: "max_token_age_hours", label: "Max token age (h)", group: "filters" },
+  ] },
+  { title: "Scheduling & simulation", fields: [
+    { key: "scan_interval_seconds", label: "Scan interval (s)" },
+    { key: "monitor_interval_seconds", label: "Monitor interval (s)" },
+    { key: "max_candidates_per_scan", label: "Candidates / scan" },
+    { key: "paper_extra_slippage_bps", label: "Paper extra slippage (bps)" },
+    { key: "network_fee_lamports", label: "Network fee (lamports)" },
+  ] },
+];
+
+const PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS";
+
+export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () => void }) {
+  const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [phrase, setPhrase] = useState("");
+
+  useEffect(() => {
+    api<{ trading: Cfg }>("config").then((r) => setCfg(r.trading)).catch((e) => setMsg({ ok: false, text: `Config unavailable: ${e.message}` }));
+  }, []);
+
+  const val = (f: FieldDef) => {
+    const k = `${f.group ?? ""}.${f.key}`;
+    if (k in draft) return draft[k];
+    const src = f.group ? cfg?.filters : cfg;
+    return String((src as Record<string, unknown> | undefined)?.[f.key] ?? "");
+  };
+
+  async function save() {
+    if (!cfg) return;
+    const values: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(draft)) {
+      const [group, key] = k.split(".");
+      const n = Number(v);
+      if (v.trim() === "" || Number.isNaN(n)) {
+        setMsg({ ok: false, text: `${key}: not a number` });
+        return;
+      }
+      if (group) values[group] = { ...(values[group] as object), [key]: n };
+      else values[key] = n;
+    }
+    if (Object.keys(values).length === 0) return;
+    setBusy(true);
+    try {
+      const r = await api<{ trading: Cfg }>("config", { method: "PATCH", body: { values } });
+      setCfg(r.trading);
+      setDraft({});
+      setMsg({ ok: true, text: "Saved. New values apply from the next cycle." });
+      onChanged();
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function action(path: string, body?: unknown, okText?: string) {
+    setBusy(true);
+    try {
+      await api(path, { method: "POST", body });
+      setMsg({ ok: true, text: okText ?? "Done." });
+      const r = await api<{ trading: Cfg }>("config");
+      setCfg(r.trading);
+      onChanged();
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAutonomous() {
+    if (!cfg) return;
+    setBusy(true);
+    try {
+      const r = await api<{ trading: Cfg }>("config", { method: "PATCH", body: { values: { autonomous: !cfg.autonomous } } });
+      setCfg(r.trading);
+      onChanged();
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const st = d?.status;
+  const mode = (cfg?.mode as string) ?? st?.mode;
+  const input = "num w-full rounded border border-line bg-ink-850 px-2 py-1 text-[11px] text-slate-100 focus:border-neon focus:outline-none";
+  const modeBtn = (m: string, cls: string) =>
+    `rounded-md border px-3 py-1.5 text-[11px] font-bold tracking-wider ${mode === m ? cls : "border-line text-slate-400 hover:text-slate-200"}`;
+
+  return (
+    <Panel title="Settings" accent="ai">
+      {!cfg ? <div className="text-xs text-slate-500">{msg?.text ?? "Loading configuration…"}</div> : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] tracking-wider text-slate-500 uppercase">Trading mode</span>
+            <button disabled={busy} className={modeBtn("PAPER", "border-cyan-400/60 bg-cyan-400/10 text-cyan-200")} onClick={() => action("control/mode", { mode: "PAPER" }, "Mode: PAPER")}>PAPER</button>
+            <button disabled={busy} className={modeBtn("APPROVAL", "border-amber-400/60 bg-amber-400/10 text-amber-200")} onClick={() => action("control/mode", { mode: "APPROVAL" }, "Mode: APPROVAL")}>APPROVAL</button>
+            <span className={modeBtn("LIVE", "border-red-500/70 bg-red-500/15 text-red-200")}>LIVE {st?.live_authorized ? "· AUTHORIZED" : "· LOCKED"}</span>
+            <label className="ml-auto flex items-center gap-2 text-[11px] text-slate-300">
+              <input type="checkbox" checked={Boolean(cfg.autonomous)} onChange={toggleAutonomous} disabled={busy} /> Autonomous execution
+            </label>
+          </div>
+
+          <details className="rounded border border-red-500/30 bg-red-500/5 p-2 text-[11px]">
+            <summary className="cursor-pointer font-semibold text-red-200">Live trading authorization</summary>
+            <div className="mt-2 space-y-2 text-slate-300">
+              {!st?.live_trading_enabled_env ? (
+                <p>Live trading is <b>disabled on the server</b> (LIVE_TRADING_ENABLED=false). See CONFIGURATION.md → “Enabling live trading safely”. It cannot be enabled from this page.</p>
+              ) : st.live_authorized ? (
+                <div className="flex items-center gap-2">
+                  <span>Authorized for wallet <span className="num">{st.live_wallet}</span>.</span>
+                  <button disabled={busy} className="rounded border border-line px-2 py-1 text-[11px] hover:border-amber-400/60" onClick={() => action("control/live/revoke", undefined, "Live trading revoked")}>Revoke</button>
+                </div>
+              ) : (
+                <>
+                  <p>Real funds will be traded autonomously by the dedicated wallet configured on the server. Preflight checks run before authorization. Type the phrase exactly:</p>
+                  <p className="num text-red-200">{PHRASE}</p>
+                  <div className="flex gap-2">
+                    <input aria-label="Live authorization phrase" className={input} value={phrase} onChange={(e) => setPhrase(e.target.value)} />
+                    <button disabled={busy || phrase !== PHRASE} className="rounded border border-red-500/60 bg-red-500/10 px-3 text-[11px] font-bold text-red-200 disabled:opacity-40"
+                      onClick={() => action("control/live/authorize", { confirmation: phrase }, "LIVE trading authorized")}>Authorize</button>
+                  </div>
+                </>
+              )}
+            </div>
+          </details>
+
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {SECTIONS.map((s) => (
+              <fieldset key={s.title} className="space-y-1.5">
+                <legend className="mb-1 text-[10px] tracking-wider text-slate-500 uppercase">{s.title}</legend>
+                {s.fields.map((f) => {
+                  const k = `${f.group ?? ""}.${f.key}`;
+                  return (
+                    <label key={k} className="grid grid-cols-[1fr_110px] items-center gap-2 text-[11px] text-slate-300">
+                      <span>{f.label}{f.hint && <span className="text-slate-600"> ({f.hint})</span>}</span>
+                      <input className={`${input} ${k in draft ? "border-neon" : ""}`} type="number" step={f.step ?? 1} value={val(f)} onChange={(e) => setDraft((x) => ({ ...x, [k]: e.target.value }))} />
+                    </label>
+                  );
+                })}
+              </fieldset>
+            ))}
+          </div>
+          <div className="flex items-center gap-3">
+            <button disabled={busy || Object.keys(draft).length === 0} onClick={save} className="rounded-md border border-neon/70 bg-neon/15 px-4 py-1.5 text-[11px] font-bold tracking-wider text-sky-100 disabled:opacity-40">SAVE CHANGES</button>
+            <button disabled={busy || Object.keys(draft).length === 0} onClick={() => setDraft({})} className="text-[11px] text-slate-400 disabled:opacity-40">Discard</button>
+            <button disabled={busy} onClick={() => action("control/scan-now", undefined, "Scan complete")} className="ml-auto rounded-md border border-cyan-400/50 px-3 py-1.5 text-[11px] text-cyan-200 disabled:opacity-40">Run scan now</button>
+          </div>
+          {msg && <div className={`text-[11px] ${msg.ok ? "text-emerald-300" : "text-red-300"}`} role="status">{msg.text}</div>}
+          <p className="text-[10px] text-slate-500">Defaults are initial configurable values, not validated or optimal trading settings. API keys and wallet secrets are configured only in the server environment.</p>
+        </div>
+      )}
+    </Panel>
+  );
+}

@@ -1,0 +1,52 @@
+# GROK BOT — production-style stack: PostgreSQL + backend (API + supervisor) + dashboard.
+# Usage:  cp .env.example .env   (fill in API_KEY, BOT_API_KEY, POSTGRES_PASSWORD, ...)
+#         docker compose up -d --build
+# Ports are bound to 127.0.0.1 — put a TLS reverse proxy (Caddy/nginx) in front on a VPS.
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: grokbot
+      POSTGRES_USER: grokbot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grokbot -d grokbot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://grokbot:${POSTGRES_PASSWORD}@db:5432/grokbot
+      CORS_ORIGINS: http://localhost:3000
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    # Live trading only: mount the dedicated wallet read-only and set WALLET_KEYPAIR_PATH=/run/secrets/wallet.json
+    # volumes:
+    #   - ./secrets/trading-wallet.json:/run/secrets/wallet.json:ro
+    stop_grace_period: 30s
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8000
+      BOT_API_KEY: ${BOT_API_KEY:?set BOT_API_KEY in .env (same value as API_KEY)}
+      DASHBOARD_USER: ${DASHBOARD_USER:-}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  pgdata:

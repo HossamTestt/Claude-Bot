@@ -1,0 +1,381 @@
+"""REST API (all routes require the bearer API key)."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import desc, func, or_, select
+
+from app.agents.supervisor import LIVE_CONFIRMATION_PHRASE, Supervisor
+from app.db.models import (
+    AnalysisResult,
+    ApiIntegration,
+    LifecycleEvent,
+    MarketSnapshot,
+    Opportunity,
+    Order,
+    PerformanceMetric,
+    PortfolioSnapshot,
+    Position,
+    RiskEvent,
+    SecurityCheck,
+    SystemLog,
+    Token,
+    TradeProposal,
+    Transaction,
+)
+from app.engine.portfolio import metrics_from_closed, portfolio_state, position_value
+from app.schemas.config import TradingConfig, TradingMode
+from app.security import control_rate_limit, rate_limit, require_api_key
+
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key), Depends(rate_limit)])
+control = [Depends(control_rate_limit)]
+
+
+def sup(req: Request) -> Supervisor:
+    return req.app.state.supervisor
+
+
+def iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.isoformat()
+
+
+# ------------------------------------------------------------------ dashboard
+@router.get("/dashboard")
+async def dashboard(req: Request) -> dict[str, Any]:
+    s_ = sup(req)
+    svc = s_.svc
+    cfg = s_.cfg
+    mode = (s_.execution_broker() or svc.paper_broker).mode
+    out: dict[str, Any] = {"generated_at": datetime.now(UTC).isoformat(), "status": s_.status(), "agents": s_.agent_cards()}
+    try:
+        cash = await s_.cash_usd(mode)
+        cash_err = None
+    except Exception as e:
+        cash, cash_err = None, f"{type(e).__name__}"
+    async with svc.db.session() as s:
+        # ---- portfolio & risk ----
+        if cash is not None:
+            pf, extra = await portfolio_state(s, mode, cash, cfg.token_cooldown_minutes)
+            exposure_limit = pf.equity_usd * cfg.max_portfolio_exposure_pct / 100
+            out["portfolio"] = {
+                "mode": mode, "cash_usd": cash, "equity_usd": pf.equity_usd, "exposure_usd": pf.exposure_usd,
+                "unrealized_pnl_usd": extra["unrealized_pnl_usd"], "realized_today_usd": extra["realized_today_usd"],
+                "day_start_equity_usd": pf.day_start_equity_usd, "daily_drawdown_pct": pf.daily_drawdown_pct,
+                "open_positions": pf.open_positions, "trades_today": pf.trades_today, "consecutive_losses": pf.consecutive_losses,
+            }
+            out["risk"] = {
+                "exposure_pct": pf.exposure_usd / pf.equity_usd * 100 if pf.equity_usd else 0,
+                "max_exposure_pct": cfg.max_portfolio_exposure_pct,
+                "exposure_capacity_usd": max(0.0, exposure_limit - pf.exposure_usd),
+                "daily_drawdown_pct": pf.daily_drawdown_pct, "max_daily_drawdown_pct": cfg.max_daily_drawdown_pct,
+                "positions_capacity": max(0, cfg.max_open_positions - pf.open_positions), "max_open_positions": cfg.max_open_positions,
+                "trades_capacity": max(0, cfg.max_daily_trades - pf.trades_today),
+                "consecutive_losses": pf.consecutive_losses, "max_consecutive_losses": cfg.max_consecutive_losses,
+                "stop_loss_pct": cfg.stop_loss_pct, "take_profit_pct": cfg.take_profit_pct,
+                "trailing_activation_pct": cfg.trailing_activation_pct, "trailing_distance_pct": cfg.trailing_distance_pct,
+                "max_position_pct": cfg.max_position_pct, "halted": svc.risk.halted, "halt_reason": svc.risk.halt_reason,
+            }
+        else:
+            out["portfolio"] = {"mode": mode, "unavailable": cash_err}
+            out["risk"] = {"unavailable": cash_err, "halted": svc.risk.halted, "halt_reason": svc.risk.halt_reason}
+
+        # ---- open positions ----
+        opens = list((await s.execute(select(Position).where(Position.status != "CLOSED").order_by(desc(Position.created_at)))).scalars())
+        out["positions"] = [_pos(p) for p in opens]
+
+        # ---- market flow: latest opportunities w/ snapshot ----
+        opps = list((await s.execute(select(Opportunity).order_by(desc(Opportunity.created_at)).limit(40))).scalars())
+        snap_ids = {}
+        flow = []
+        for o in opps:
+            snap = (await s.execute(select(MarketSnapshot).where(MarketSnapshot.token_id == o.token_id, MarketSnapshot.created_at <= o.created_at + timedelta(seconds=5))
+                                    .order_by(desc(MarketSnapshot.created_at)).limit(1))).scalars().first()
+            snap_ids[o.id] = snap.id if snap else None
+            flow.append({
+                "opportunity_id": o.id, "mint": o.token.mint, "symbol": o.token.symbol, "name": o.token.name, "state": o.state,
+                "score": o.score, "tier": o.tier, "discovered_at": iso(o.created_at), "source": o.token.discovery_source,
+                "age_minutes": ((o.created_at.replace(tzinfo=UTC) if o.created_at.tzinfo is None else o.created_at) - o.token.pair_created_at.replace(tzinfo=UTC)).total_seconds() / 60
+                if o.token.pair_created_at else None,
+                "price_usd": snap.price_usd if snap else None, "liquidity_usd": snap.liquidity_usd if snap else None,
+                "market_cap_usd": snap.market_cap_usd if snap else None, "volume_h1": snap.volume_h1 if snap else None,
+                "volume_h24": snap.volume_h24 if snap else None, "price_change_h1": snap.price_change_h1 if snap else None,
+            })
+        out["market_flow"] = flow
+
+        # ---- filter results ----
+        checks = list((await s.execute(select(SecurityCheck, Token).join(Token, Token.id == SecurityCheck.token_id)
+                                       .order_by(desc(SecurityCheck.created_at)).limit(30))).all())
+        counts = dict((await s.execute(select(SecurityCheck.verdict, func.count()).group_by(SecurityCheck.verdict))).all())
+        out["filter"] = {"counts": counts, "recent": [
+            {"id": c.id, "symbol": t.symbol, "mint": t.mint, "verdict": c.verdict, "reasons": c.reasons, "risk_indicators": c.risk_indicators[:8],
+             "facts": c.verified_facts, "unavailable": c.unavailable, "at": iso(c.created_at)} for c, t in checks]}
+
+        # ---- analyst ----
+        anas = list((await s.execute(select(AnalysisResult, Token).join(Token, Token.id == AnalysisResult.token_id)
+                                     .order_by(desc(AnalysisResult.created_at)).limit(20))).all())
+        out["analyst"] = [{"id": a.id, "symbol": t.symbol, "mint": t.mint, "score": a.score, "tier": a.tier, "confidence": a.confidence,
+                           "factors": a.factors, "explanation": a.explanation, "warnings": a.warnings, "ai_review": a.ai_review,
+                           "at": iso(a.created_at)} for a, t in anas]
+
+        # ---- proposals ----
+        props = list((await s.execute(select(TradeProposal, Token).join(Token, Token.id == TradeProposal.token_id)
+                                      .where(TradeProposal.status == "PENDING").order_by(desc(TradeProposal.created_at)))).all())
+        out["proposals"] = [{"id": p.id, "symbol": t.symbol, "mint": t.mint, "side": p.side, "size_usd": p.size_usd, "mode": p.mode,
+                             "expires_at": iso(p.expires_at), "risk": p.risk_decision, "created_at": iso(p.created_at)} for p, t in props]
+
+        # ---- logs / risk events ----
+        logs = list((await s.execute(select(SystemLog).order_by(desc(SystemLog.id)).limit(120))).scalars())
+        out["logs"] = [_log(l) for l in logs]
+        rev = list((await s.execute(select(RiskEvent).order_by(desc(RiskEvent.id)).limit(30))).scalars())
+        out["risk_events"] = [{"id": r.id, "kind": r.kind, "severity": r.severity, "message": r.message, "at": iso(r.created_at)} for r in rev]
+
+        # ---- performance ----
+        closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at))).scalars())
+        perf = metrics_from_closed(closed)
+        perf["unrealized_pnl_usd"] = out["portfolio"].get("unrealized_pnl_usd")
+        snaps = list((await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode).order_by(desc(PortfolioSnapshot.created_at)).limit(500))).scalars())
+        snaps.reverse()
+        curve = [{"t": iso(x.created_at), "equity": x.equity_usd} for x in snaps]
+        peak, mdd = 0.0, 0.0
+        for pt in curve:
+            peak = max(peak, pt["equity"])
+            if peak:
+                mdd = max(mdd, (peak - pt["equity"]) / peak * 100)
+        perf["max_drawdown_equity_pct"] = round(mdd, 4) if curve else None
+        out["performance"] = perf
+        out["equity_curve"] = curve
+
+        # ---- integrations ----
+        out["integrations"] = [_integ(h) for h in svc.health.items.values()]
+    out["config"] = cfg.model_dump(mode="json")
+    return out
+
+
+def _pos(p: Position) -> dict[str, Any]:
+    qty = int(p.qty_raw) / 10**p.decimals
+    val = position_value(p)
+    return {
+        "id": p.id, "symbol": p.token.symbol, "mint": p.token.mint, "mode": p.mode, "status": p.status, "qty": qty,
+        "entry_price_usd": p.entry_price_usd, "last_price_usd": p.last_price_usd, "last_price_at": iso(p.last_price_at),
+        "cost_usd": p.cost_usd, "value_usd": val, "unrealized_pnl_usd": val - p.cost_usd if p.status != "CLOSED" else None,
+        "unrealized_pnl_pct": (val / p.cost_usd - 1) * 100 if p.cost_usd and p.status != "CLOSED" else None,
+        "stop_loss_price_usd": p.stop_loss_price_usd, "take_profit_price_usd": p.take_profit_price_usd,
+        "trailing_active": p.trailing_active, "trailing_stop_price_usd": p.trailing_stop_price_usd, "high_water_price_usd": p.high_water_price_usd,
+        "opened_at": iso(p.created_at), "closed_at": iso(p.closed_at), "exit_price_usd": p.exit_price_usd, "exit_reason": p.exit_reason,
+        "realized_pnl_usd": p.realized_pnl_usd, "fees_usd": (p.entry_fees_usd or 0) + (p.exit_fees_usd or 0),
+    }
+
+
+def _log(l: SystemLog) -> dict[str, Any]:
+    return {"id": l.id, "level": l.level, "agent": l.agent, "event": l.event, "message": l.message, "at": iso(l.created_at)}
+
+
+def _integ(h) -> dict[str, Any]:  # noqa: ANN001
+    return {"name": h.name, "status": h.status, "configured": h.configured, "requires_credentials": h.requires_credentials,
+            "last_ok_at": iso(h.last_ok_at), "last_error_at": iso(h.last_error_at), "last_error": h.last_error,
+            "latency_ms": h.last_latency_ms, "success_count": h.success_count, "error_count": h.error_count}
+
+
+# ------------------------------------------------------------------ history / detail
+@router.get("/trades")
+async def trades(req: Request, search: str | None = Query(None, max_length=64), side: str | None = Query(None, pattern="^(BUY|SELL)$"),
+                 mode: str | None = Query(None, pattern="^(PAPER|LIVE)$"), status: str | None = Query(None, pattern="^[A-Z]{3,12}$"),
+                 limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    async with sup(req).svc.db.session() as s:
+        q = select(Order, Token).join(Token, Token.id == Order.token_id)
+        if search:
+            like = f"%{search}%"
+            q = q.where(or_(Token.symbol.ilike(like), Token.mint.ilike(like), Token.name.ilike(like)))
+        if side:
+            q = q.where(Order.side == side)
+        if mode:
+            q = q.where(Order.mode == mode)
+        if status:
+            q = q.where(Order.status == status)
+        total = (await s.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+        rows = (await s.execute(q.order_by(desc(Order.created_at)).limit(limit).offset(offset))).all()
+        sigs = {}
+        if rows:
+            txs = (await s.execute(select(Transaction).where(Transaction.order_id.in_([o.id for o, _ in rows])))).scalars()
+            for t in txs:
+                sigs.setdefault(t.order_id, []).append({"signature": t.signature, "status": t.status})
+        pos_ids = [o.position_id for o, _ in rows if o.position_id]
+        pnl = {}
+        if pos_ids:
+            for p in (await s.execute(select(Position).where(Position.id.in_(pos_ids)))).scalars():
+                pnl[p.id] = {"realized_pnl_usd": p.realized_pnl_usd, "exit_reason": p.exit_reason, "status": p.status}
+        return {"total": total, "items": [{
+            "id": o.id, "at": iso(o.created_at), "symbol": t.symbol, "mint": t.mint, "side": o.side, "mode": o.mode, "status": o.status,
+            "notional_usd": o.notional_usd, "fill_price_usd": o.fill_price_usd, "fee_usd": o.fee_usd, "slippage_cost_usd": o.slippage_cost_usd,
+            "price_impact_pct": o.price_impact_pct, "attempts": o.attempts, "error": o.error, "position_id": o.position_id,
+            "position": pnl.get(o.position_id), "transactions": sigs.get(o.id, []), "route": (o.quote or {}).get("route"),
+        } for o, t in rows]}
+
+
+@router.get("/positions")
+async def positions(req: Request, status: str | None = Query(None, pattern="^(OPEN|CLOSING|CLOSED)$"), limit: int = Query(100, ge=1, le=500)) -> list[dict[str, Any]]:
+    async with sup(req).svc.db.session() as s:
+        q = select(Position).order_by(desc(Position.created_at)).limit(limit)
+        if status:
+            q = q.where(Position.status == status)
+        return [_pos(p) for p in (await s.execute(q)).scalars()]
+
+
+@router.get("/logs")
+async def logs(req: Request, level: str | None = Query(None, pattern="^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$"),
+               agent: str | None = Query(None, max_length=32), after_id: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000)) -> list[dict[str, Any]]:
+    async with sup(req).svc.db.session() as s:
+        q = select(SystemLog).where(SystemLog.id > after_id).order_by(desc(SystemLog.id)).limit(limit)
+        if level:
+            q = q.where(SystemLog.level == level)
+        if agent:
+            q = q.where(SystemLog.agent == agent.upper())
+        return [_log(l) for l in (await s.execute(q)).scalars()]
+
+
+@router.get("/opportunities/{opp_id}/timeline")
+async def timeline(req: Request, opp_id: int) -> dict[str, Any]:
+    async with sup(req).svc.db.session() as s:
+        o = await s.get(Opportunity, opp_id)
+        if o is None:
+            raise HTTPException(404, "not found")
+        ev = (await s.execute(select(LifecycleEvent).where(LifecycleEvent.opportunity_id == opp_id).order_by(LifecycleEvent.id))).scalars()
+        chk = await s.get(SecurityCheck, o.security_check_id) if o.security_check_id else None
+        ana = await s.get(AnalysisResult, o.analysis_id) if o.analysis_id else None
+        return {"id": o.id, "symbol": o.token.symbol, "mint": o.token.mint, "state": o.state, "score": o.score,
+                "events": [{"from": e.from_state, "to": e.to_state, "actor": e.actor, "detail": e.detail, "at": iso(e.created_at)} for e in ev],
+                "security": {"verdict": chk.verdict, "reasons": chk.reasons, "facts": chk.verified_facts, "unavailable": chk.unavailable,
+                             "indicators": chk.risk_indicators} if chk else None,
+                "analysis": {"score": ana.score, "tier": ana.tier, "confidence": ana.confidence, "factors": ana.factors,
+                             "explanation": ana.explanation, "warnings": ana.warnings, "ai_review": ana.ai_review} if ana else None}
+
+
+@router.get("/performance")
+async def performance(req: Request) -> list[dict[str, Any]]:
+    async with sup(req).svc.db.session() as s:
+        return [{"mode": m.mode, "period": m.period, "metrics": m.metrics, "updated": iso(m.created_at)}
+                for m in (await s.execute(select(PerformanceMetric))).scalars()]
+
+
+@router.get("/integrations")
+async def integrations(req: Request) -> list[dict[str, Any]]:
+    svc = sup(req).svc
+    live = {h.name: _integ(h) for h in svc.health.items.values()}
+    async with svc.db.session() as s:
+        for row in (await s.execute(select(ApiIntegration))).scalars():
+            live.setdefault(row.name, {"name": row.name, "status": row.status, "configured": row.configured})
+    return list(live.values())
+
+
+# ------------------------------------------------------------------ configuration
+@router.get("/config")
+async def get_config(req: Request) -> dict[str, Any]:
+    return {"trading": sup(req).cfg.model_dump(mode="json"), "live_confirmation_phrase": LIVE_CONFIRMATION_PHRASE,
+            "live_trading_enabled_env": sup(req).svc.settings.live_trading_enabled}
+
+
+class ConfigUpdate(BaseModel):
+    values: dict[str, Any] = Field(..., description="partial TradingConfig; nested objects are merged")
+
+
+@router.patch("/config", dependencies=control)
+async def patch_config(req: Request, body: ConfigUpdate) -> dict[str, Any]:
+    s_ = sup(req)
+    try:
+        cfg = await s_.svc.config.update_trading(body.values, "api_user")
+    except ValidationError as e:
+        raise HTTPException(422, detail=[{"loc": er["loc"], "msg": er["msg"]} for er in e.errors()]) from None
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e)) from None
+    await s_.svc.logger.log("WARNING", "SUPERVISOR", "config_updated", f"Configuration updated: {sorted(body.values.keys())}", {"keys": sorted(body.values.keys())})
+    return {"trading": cfg.model_dump(mode="json")}
+
+
+# ------------------------------------------------------------------ control
+class KillBody(BaseModel):
+    reason: str = Field("manual emergency stop", max_length=200)
+
+
+@router.post("/control/kill-switch", dependencies=control)
+async def kill(req: Request, body: KillBody) -> dict[str, Any]:
+    return await sup(req).kill_switch(body.reason, actor="USER", emergency=True)
+
+
+@router.post("/control/resume", dependencies=control)
+async def resume(req: Request) -> dict[str, Any]:
+    await sup(req).resume()
+    return {"halted": False}
+
+
+class ModeBody(BaseModel):
+    mode: TradingMode
+
+
+@router.post("/control/mode", dependencies=control)
+async def set_mode(req: Request, body: ModeBody) -> dict[str, Any]:
+    try:
+        cfg: TradingConfig = await sup(req).set_mode(body.mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"mode": cfg.mode.value}
+
+
+class LiveBody(BaseModel):
+    confirmation: str = Field(..., max_length=200)
+
+
+@router.post("/control/live/authorize", dependencies=control)
+async def live_authorize(req: Request, body: LiveBody) -> dict[str, Any]:
+    try:
+        return await sup(req).authorize_live(body.confirmation)
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from None
+
+
+@router.post("/control/live/revoke", dependencies=control)
+async def live_revoke(req: Request) -> dict[str, Any]:
+    await sup(req).revoke_live()
+    return {"live_authorized": False}
+
+
+@router.post("/control/scan-now", dependencies=control)
+async def scan_now(req: Request) -> dict[str, Any]:
+    s_ = sup(req)
+    if s_._pipeline_lock.locked():
+        raise HTTPException(409, "scan already in progress")
+    return await s_.scan_cycle()
+
+
+@router.post("/proposals/{prop_id}/{decision}", dependencies=control)
+async def decide(req: Request, prop_id: int, decision: str) -> dict[str, Any]:
+    if decision not in ("approve", "reject"):
+        raise HTTPException(404, "unknown decision")
+    try:
+        return await sup(req).decide_proposal(prop_id, decision == "approve")
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@router.post("/positions/{pos_id}/close", dependencies=control)
+async def close_pos(req: Request, pos_id: int) -> dict[str, Any]:
+    s_ = sup(req)
+    async with s_.svc.db.session() as s:
+        p = await s.get(Position, pos_id)
+        if p is None:
+            raise HTTPException(404, "position not found")
+        if p.status != "OPEN":
+            raise HTTPException(409, f"position is {p.status}")
+        price = p.last_price_usd
+    ok = await s_.close_position(pos_id, "MANUAL", price)
+    if not ok:
+        raise HTTPException(502, "exit failed; see logs (will NOT auto-retry for manual closes unless a rule triggers)")
+    return {"closed": True}

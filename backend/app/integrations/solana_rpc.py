@@ -1,0 +1,96 @@
+"""Solana JSON-RPC client with multi-endpoint failover (raw JSON-RPC over httpx)."""
+from __future__ import annotations
+
+import itertools
+import logging
+from typing import Any
+
+from app.integrations.http import HttpClient, IntegrationError
+
+log = logging.getLogger(__name__)
+
+
+class RpcError(Exception):
+    pass
+
+
+class SolanaRpc:
+    def __init__(self, clients: list[HttpClient]) -> None:
+        if not clients:
+            raise ValueError("at least one RPC endpoint required")
+        self.clients = clients
+        self._ids = itertools.count(1)
+        self._primary = 0
+
+    async def call(self, method: str, params: list[Any] | None = None) -> Any:
+        errors: list[str] = []
+        n = len(self.clients)
+        for k in range(n):
+            idx = (self._primary + k) % n
+            client = self.clients[idx]
+            try:
+                resp = await client.post("", json={"jsonrpc": "2.0", "id": next(self._ids), "method": method, "params": params or []})
+            except IntegrationError as e:
+                errors.append(str(e))
+                continue
+            if resp is None:
+                errors.append("empty response")
+                continue
+            if "error" in resp:
+                err = resp["error"]
+                # rate-limit style errors → try next endpoint; semantic errors → raise
+                if isinstance(err, dict) and err.get("code") in (429, -32005, -32429):
+                    errors.append(f"rate limited: {err}")
+                    continue
+                raise RpcError(f"{method}: {err}")
+            if idx != self._primary:
+                log.warning("RPC failover: switching primary to endpoint #%d", idx)
+                self._primary = idx
+            return resp.get("result")
+        raise RpcError(f"{method}: all RPC endpoints failed: {errors[-3:]}")
+
+    async def get_mint_info(self, mint: str) -> dict[str, Any] | None:
+        res = await self.call("getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        val = (res or {}).get("value")
+        if not val:
+            return None
+        parsed = (val.get("data") or {}).get("parsed") if isinstance(val.get("data"), dict) else None
+        if not parsed or parsed.get("type") != "mint":
+            return None
+        info = parsed["info"]
+        info["_program"] = (val.get("data") or {}).get("program")
+        return info
+
+    async def get_balance_lamports(self, pubkey: str) -> int:
+        res = await self.call("getBalance", [pubkey, {"commitment": "confirmed"}])
+        return int(res["value"])
+
+    async def get_block_height(self) -> int:
+        return int(await self.call("getBlockHeight", [{"commitment": "confirmed"}]))
+
+    async def get_token_balance_raw(self, owner: str, mint: str) -> int:
+        res = await self.call("getTokenAccountsByOwner", [owner, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        total = 0
+        for acc in (res or {}).get("value", []):
+            amt = acc["account"]["data"]["parsed"]["info"]["tokenAmount"]["amount"]
+            total += int(amt)
+        return total
+
+    async def simulate(self, tx_b64: str, account: str) -> dict[str, Any]:
+        res = await self.call(
+            "simulateTransaction",
+            [tx_b64, {"encoding": "base64", "commitment": "processed", "sigVerify": False, "replaceRecentBlockhash": True,
+                      "accounts": {"encoding": "base64", "addresses": [account]}}],
+        )
+        return (res or {}).get("value") or {}
+
+    async def send(self, tx_b64: str) -> str:
+        return await self.call("sendTransaction", [tx_b64, {"encoding": "base64", "skipPreflight": False, "maxRetries": 2, "preflightCommitment": "confirmed"}])
+
+    async def signature_status(self, sig: str) -> dict[str, Any] | None:
+        res = await self.call("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
+        vals = (res or {}).get("value") or [None]
+        return vals[0]
+
+    async def get_transaction(self, sig: str) -> dict[str, Any] | None:
+        return await self.call("getTransaction", [sig, {"encoding": "jsonParsed", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])
