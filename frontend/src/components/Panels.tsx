@@ -137,13 +137,43 @@ export function ScoutPanel({ d, onSelect }: { d: Dashboard | null; onSelect?: (s
   const st = d?.status;
   const scan = d?.config?.scan_interval_seconds as number | undefined;
   const opps = useMemo(() => {
-    const qualified = d?.market_flow.filter((r) => r.tier === "OPPORTUNITY" || r.tier === "HIGH_PRIORITY" || r.tier === "WATCHLIST") ?? [];
-    if (qualified.length > 0) return qualified;
-    return (d?.market_flow ?? [])
-      .filter((r) => r.score !== null)
-      .slice()
-      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-  }, [d?.market_flow]);
+    const byMint = new Map<string, AnalystRow>();
+    for (const a of d?.analyst ?? []) {
+      const prev = byMint.get(a.mint);
+      if (!prev || a.score > prev.score) byMint.set(a.mint, a);
+    }
+    return Array.from(byMint.values()).sort((a, b) => b.score - a.score);
+  }, [d?.analyst]);
+
+  function openCandidate(a: AnalystRow) {
+    if (!onSelect) return;
+    const flow = d?.market_flow.find((m) => m.mint === a.mint);
+    if (flow) {
+      onSelect({ kind: "flow", row: flow });
+      return;
+    }
+    onSelect({
+      kind: "flow",
+      row: {
+        opportunity_id: a.id,
+        mint: a.mint,
+        symbol: a.symbol,
+        state: a.tier,
+        score: a.score,
+        tier: a.tier,
+        discovered_at: a.at,
+        source: "analyst",
+        age_minutes: null,
+        price_usd: null,
+        liquidity_usd: null,
+        market_cap_usd: null,
+        volume_h1: null,
+        volume_h24: null,
+        price_change_h1: null,
+      },
+    });
+  }
+
   return (
     <Panel title="Scout · Candidate Output" code="01" accent="cyan">
       {!d ? <Empty>Loading…</Empty> : (
@@ -164,13 +194,13 @@ export function ScoutPanel({ d, onSelect }: { d: Dashboard | null; onSelect?: (s
               <ul className="space-y-1">
                 {opps.slice(0, 6).map((o) => (
                   <li
-                    key={o.opportunity_id}
-                    onClick={() => onSelect?.({ kind: "flow", row: o })}
+                    key={o.id}
+                    onClick={() => openCandidate(o)}
                     className="flex cursor-pointer items-center justify-between rounded px-1.5 py-0.5 text-[11px] transition hover:bg-ink-700/60"
                   >
                     <span className="font-semibold text-white">{o.symbol ?? "?"}</span>
-                    <span className={`num font-bold ${scoreColor(o.score)}`}>{o.score?.toFixed(1)}</span>
-                    <Badge kind={o.tier ?? undefined}>{o.tier === "REJECT" ? "TOP PASS" : o.tier}</Badge>
+                    <span className={`num font-bold ${scoreColor(o.score)}`}>{o.score.toFixed(1)}</span>
+                    <Badge kind={o.tier}>{o.tier === "REJECT" ? "TOP PASS" : o.tier}</Badge>
                   </li>
                 ))}
               </ul>
