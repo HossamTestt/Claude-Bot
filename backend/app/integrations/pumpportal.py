@@ -86,11 +86,13 @@ class PumpPortalClient:
         """Return newest Pump.fun events (most recent first)."""
         return list(self._events)[: max(0, limit)]
 
-    def recent_mints(self, limit: int = 30) -> list[tuple[str, str]]:
+    def recent_mints(self, limit: int = 30, graduated_only: bool = False) -> list[tuple[str, str]]:
         """Return unique (mint, source) pairs from recent events, newest first."""
         out: list[tuple[str, str]] = []
         seen: set[str] = set()
         for ev in self._events:
+            if graduated_only and ev.get("tx_type") != "migrate":
+                continue
             m = ev["mint"]
             if m in seen:
                 continue

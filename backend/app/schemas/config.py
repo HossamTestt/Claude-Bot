@@ -97,6 +97,7 @@ class TradingConfig(BaseModel):
     network_fee_lamports: int = Field(105_000, ge=0)  # base + priority estimate per swap
 
     # scheduling
+    pump_graduated_only: bool = True  # only feed graduated Pump.fun migrations (movers) into trading pipeline
     scan_interval_seconds: int = Field(10, ge=10, le=3600)
     monitor_interval_seconds: int = Field(10, ge=3, le=600)
     max_candidates_per_scan: int = Field(15, ge=1, le=100)

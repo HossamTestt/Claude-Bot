@@ -47,7 +47,7 @@ class ScoutAgent(BaseAgent):
             discovered = await self.dex.latest_solana_mints()
             sources = dict(discovered)
             if self.pumpportal is not None:
-                for m, src in self.pumpportal.recent_mints():
+                for m, src in self.pumpportal.recent_mints(graduated_only=cfg.pump_graduated_only):
                     sources.setdefault(m, src)
             for m in extra_mints or []:
                 sources.setdefault(m, "watchlist")
@@ -67,8 +67,15 @@ class ScoutAgent(BaseAgent):
                 cands.append(Candidate(mint=mint, symbol=base.get("symbol"), name=base.get("name"),
                                        discovery_source=sources.get(mint, "dexscreener"), market=md,
                                        signals=detect_signals(md)))
-            # rank: signals first, then 1h volume
-            cands.sort(key=lambda c: (len(c.signals), c.market.volume_h1 or 0), reverse=True)
+            # rank: graduated movers & hot tokens first, then signals, then 1h volume
+            cands.sort(
+                key=lambda c: (
+                    1 if c.discovery_source in ("pumpportal_migrate", "dexscreener_hot") else 0,
+                    len(c.signals),
+                    c.market.volume_h1 or 0,
+                ),
+                reverse=True,
+            )
             out = cands[: cfg.max_candidates_per_scan]
             ctx["items_out"] = len(out)
             self.stats.extra["last_candidates"] = len(out)

@@ -73,10 +73,16 @@ async def test_scout_merges_pumpportal_mints() -> None:
             }
 
     pp = PumpPortalClient(HealthRegistry().get("pumpportal"))
-    pp.ingest_payload({"mint": "PumpMint1", "symbol": "PMP", "txType": "create"})
+    pp.ingest_payload({"mint": "PumpCreate1", "symbol": "CRE", "txType": "create"})
+    pp.ingest_payload({"mint": "PumpMigrate1", "symbol": "MIG", "txType": "migrate"})
 
     scout = ScoutAgent(FakeDex(), pumpportal=pp)  # type: ignore[arg-type]
+    # Default: graduated_only=True -> only migrated Pump.fun movers + DexScreener
     cands = await scout.scan(TradingConfig(), skip_mints=set())
     by_mint = {c.mint: c for c in cands}
-    assert set(by_mint) == {"DexMint1", "PumpMint1"}
-    assert by_mint["PumpMint1"].discovery_source == "pumpportal_create"
+    assert set(by_mint) == {"DexMint1", "PumpMigrate1"}
+    assert by_mint["PumpMigrate1"].discovery_source == "pumpportal_migrate"
+
+    # With pump_graduated_only=False -> creations are also included
+    cands_all = await scout.scan(TradingConfig(pump_graduated_only=False), skip_mints=set())
+    assert {c.mint for c in cands_all} == {"DexMint1", "PumpCreate1", "PumpMigrate1"}

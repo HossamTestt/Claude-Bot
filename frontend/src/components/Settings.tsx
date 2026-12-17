@@ -158,6 +158,17 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             <button disabled={busy} className={modeBtn("APPROVAL", "border-amber-400/60 bg-amber-400/10 text-amber-200")} onClick={() => action("control/mode", { mode: "APPROVAL" }, "Mode: APPROVAL")}>APPROVAL</button>
             <span className={modeBtn("LIVE", "border-red-500/70 bg-red-500/15 text-red-200")}>LIVE {st?.live_authorized ? "· AUTHORIZED" : "· LOCKED"}</span>
             <label className="ml-auto flex items-center gap-2 text-[11px] text-slate-300">
+              <input type="checkbox" checked={Boolean(cfg.pump_graduated_only)} onChange={async () => {
+                setBusy(true);
+                try {
+                  const r = await api<{ trading: Cfg }>("config", { method: "PATCH", body: { values: { pump_graduated_only: !cfg.pump_graduated_only } } });
+                  setCfg(r.trading);
+                  setMsg({ ok: true, text: `Pump.fun graduated-only ${r.trading.pump_graduated_only ? "enabled" : "disabled"}.` });
+                  onChanged();
+                } catch (e) { setMsg({ ok: false, text: `Error: ${(e as Error).message}` }); } finally { setBusy(false); }
+              }} disabled={busy} /> Pump.fun movers only
+            </label>
+            <label className="flex items-center gap-2 text-[11px] text-slate-300">
               <input type="checkbox" checked={Boolean(cfg.scalp_enabled)} onChange={async () => {
                 setBusy(true);
                 try {

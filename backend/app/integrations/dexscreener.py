@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from app.integrations.http import HttpClient
+from app.integrations.http import HttpClient, IntegrationError
 from app.schemas.agents import MarketData
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -62,10 +62,21 @@ class DexScreenerClient:
         self.http = http
 
     async def latest_solana_mints(self) -> list[tuple[str, str]]:
-        """Return (mint, source) for newest token profiles + boosts on Solana, de-duplicated."""
+        """Return (mint, source) for Hot/top-boosted, latest boosts, and latest profiles on Solana, de-duplicated."""
         out: dict[str, str] = {}
-        for path, src in (("/token-profiles/latest/v1", "dexscreener_profiles"), ("/token-boosts/latest/v1", "dexscreener_boosts")):
-            data = await self.http.get(path)
+        sources = (
+            ("/token-boosts/top/v1", "dexscreener_hot"),
+            ("/token-boosts/latest/v1", "dexscreener_boosts"),
+            ("/token-profiles/latest/v1", "dexscreener_profiles"),
+        )
+        for path, src in sources:
+            try:
+                data = await self.http.get(path)
+            except IntegrationError as exc:
+                if path == "/token-boosts/top/v1" and exc.status == 404:
+                    data = []
+                else:
+                    raise
             for item in data or []:
                 if item.get("chainId") == "solana" and item.get("tokenAddress"):
                     out.setdefault(item["tokenAddress"], src)
