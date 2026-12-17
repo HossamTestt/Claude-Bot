@@ -33,6 +33,7 @@ from app.engine import lifecycle
 from app.engine.brokers import Fill, LiveBroker
 from app.engine.lifecycle import State
 from app.engine.portfolio import metrics_from_closed, paper_account, portfolio_state, position_value
+from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
 from app.integrations.jupiter import LAMPORTS_PER_SOL
@@ -51,8 +52,13 @@ def _aware(dt: datetime | None) -> datetime | None:
     return dt
 
 
-def is_scalp_bounce_ready(cand: Candidate, ref_price: float, cfg: TradingConfig) -> tuple[bool, str]:
-    """Check whether a previously exited profitable token has dipped and is bouncing with buy pressure."""
+def is_scalp_bounce_ready(
+    cand: Candidate,
+    ref_price: float,
+    cfg: TradingConfig,
+    ta: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Check whether a previously exited profitable token has dipped and is bouncing with buy pressure + TA."""
     px = cand.market.price_usd
     if not px or px <= 0 or ref_price <= 0:
         return False, "price unavailable for scalp check"
@@ -68,7 +74,12 @@ def is_scalp_bounce_ready(cand: Candidate, ref_price: float, cfg: TradingConfig)
     chg_m5 = cand.market.price_change_m5
     if chg_m5 is None or chg_m5 <= 0:
         return False, "m5 momentum not positive yet"
-    return True, f"scalp bounce: -{pullback_pct:.1f}% dip, {buys} buys vs {sells} sells, m5 +{chg_m5:.1f}%"
+    if ta and ta.get("signal") == "AT_RESISTANCE":
+        return False, f"at resistance ({ta.get('dist_to_resistance_pct')}% away)"
+    if ta and ta.get("signal") == "DOWNTREND" and float(ta.get("bounce_score") or 50) < 45:
+        return False, f"TA downtrend (bounce {ta.get('bounce_score')}/100)"
+    ta_note = f", TA {ta.get('signal')} ({ta.get('bounce_score')}/100)" if ta and ta.get("signal") != "INSUFFICIENT_DATA" else ""
+    return True, f"scalp bounce: -{pullback_pct:.1f}% dip, {buys} buys vs {sells} sells, m5 +{chg_m5:.1f}%{ta_note}"
 
 
 class Supervisor(BaseAgent):
@@ -389,12 +400,21 @@ class Supervisor(BaseAgent):
         await self.svc.logger.log("INFO", "ANALYST", "token_scored", f"{label}: {ana.explanation}", {"mint": c.mint, "score": ana.score, "tier": ana.tier.value})
         if ana.tier not in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY):
             return out
+        ta: dict[str, Any] | None = None
+        if c.market.pair_address and c.market.price_usd:
+            with contextlib.suppress(Exception):
+                candles = await self.svc.gecko.ohlcv(c.market.pair_address, timeframe="minute", aggregate=1, limit=60)
+                if len(candles) >= 5:
+                    ta = analyze_technicals(candles, c.market.price_usd, c.market.buys_m5, c.market.sells_m5)
         if scalp_ref_price is not None:
-            ok, reason = is_scalp_bounce_ready(c, scalp_ref_price, cfg)
+            ok, reason = is_scalp_bounce_ready(c, scalp_ref_price, cfg, ta=ta)
             if not ok:
                 await self.svc.logger.log("INFO", "RISK", "scalp_waiting", f"{label}: {reason}", {"mint": c.mint})
                 return out
             await self.svc.logger.log("INFO", "RISK", "scalp_reentry", f"{label}: {reason}", {"mint": c.mint})
+        elif ta and ta.get("signal") in ("DOWNTREND", "AT_RESISTANCE") and float(ta.get("bounce_score") or 50) < 42:
+            await self.svc.logger.log("INFO", "ANALYST", "ta_filtered", f"{label}: skipped entry — {ta['signal']} ({ta.get('summary')})", {"mint": c.mint})
+            return out
         out["opportunities"] += 1
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
         out["entries"] += 1 if entered else 0

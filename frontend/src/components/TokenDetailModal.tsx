@@ -1,9 +1,87 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
 import { age, ago, pct, price, scoreColor, short, usd } from "@/lib/format";
 import type { Dashboard, FlowRow, PumpFeedRow } from "@/lib/types";
 import { Badge } from "./ui";
+
+interface CandlePoint {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+interface TechnicalsData {
+  signal: string;
+  bounce_score: number;
+  rsi_14: number | null;
+  ema_9: number | null;
+  ema_21: number | null;
+  supports: number[];
+  resistances: number[];
+  nearest_support: number | null;
+  nearest_resistance: number | null;
+  dist_to_support_pct: number | null;
+  dist_to_resistance_pct: number | null;
+  summary: string;
+  candles: CandlePoint[];
+}
+
+function TechnicalChart({ ta }: { ta: TechnicalsData }) {
+  const cs = ta.candles;
+  if (cs.length < 2) {
+    return <div className="py-4 text-center text-[11px] text-slate-400">{ta.summary}</div>;
+  }
+  const W = 560;
+  const H = 170;
+  const pad = 10;
+  const prices = cs.flatMap((c) => [c.h, c.l]).concat(ta.supports.slice(0, 2), ta.resistances.slice(0, 2));
+  const minP = Math.min(...prices);
+  const maxP = Math.max(...prices);
+  const span = Math.max(maxP - minP, minP * 0.001, 1e-12);
+  const y = (p: number) => H - pad - ((p - minP) / span) * (H - pad * 2);
+  const step = (W - pad * 2) / cs.length;
+  const bw = Math.max(2, Math.min(8, step * 0.62));
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-44 w-full rounded bg-ink-950/90">
+      {ta.supports.slice(0, 2).map((s, i) => (
+        <g key={`sup-${i}`}>
+          <line x1={pad} y1={y(s)} x2={W - pad} y2={y(s)} stroke="#22c55e" strokeWidth="1" strokeDasharray="4 3" strokeOpacity="0.85" />
+          <text x={pad + 4} y={Math.max(12, y(s) - 3)} fill="#4ade80" fontSize="9" fontFamily="monospace">
+            S{i + 1} {price(s)}
+          </text>
+        </g>
+      ))}
+      {ta.resistances.slice(0, 2).map((r, i) => (
+        <g key={`res-${i}`}>
+          <line x1={pad} y1={y(r)} x2={W - pad} y2={y(r)} stroke="#ef4444" strokeWidth="1" strokeDasharray="4 3" strokeOpacity="0.85" />
+          <text x={pad + 4} y={Math.min(H - 4, y(r) + 10)} fill="#f87171" fontSize="9" fontFamily="monospace">
+            R{i + 1} {price(r)}
+          </text>
+        </g>
+      ))}
+      {cs.map((c, idx) => {
+        const cx = pad + idx * step + step / 2;
+        const up = c.c >= c.o;
+        const color = up ? "#22c55e" : "#ef4444";
+        const top = y(Math.max(c.o, c.c));
+        const bot = y(Math.min(c.o, c.c));
+        const bh = Math.max(1.5, bot - top);
+        return (
+          <g key={`${c.t}-${idx}`}>
+            <line x1={cx} y1={y(c.h)} x2={cx} y2={y(c.l)} stroke={color} strokeWidth="1" />
+            <rect x={cx - bw / 2} y={top} width={bw} height={bh} fill={color} rx="0.5" />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
 
 export type SelectedToken =
   | { kind: "flow"; row: FlowRow }
@@ -19,6 +97,20 @@ export function TokenDetailModal({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [taState, setTaState] = useState<{ mint: string; data: TechnicalsData | null } | null>(null);
+
+  const activeMint = selection?.row.mint ?? null;
+  useEffect(() => {
+    if (!activeMint) return;
+    let cancelled = false;
+    api<TechnicalsData>(`tokens/${activeMint}/technicals`)
+      .then((res) => { if (!cancelled) setTaState({ mint: activeMint, data: res }); })
+      .catch(() => { if (!cancelled) setTaState({ mint: activeMint, data: null }); });
+    return () => { cancelled = true; };
+  }, [activeMint]);
+
+  const taLoading = Boolean(activeMint && taState?.mint !== activeMint);
+  const ta = activeMint && taState?.mint === activeMint ? taState.data : null;
 
   useEffect(() => {
     if (!selection) return;
@@ -145,6 +237,38 @@ export function TokenDetailModal({
             </div>
           </div>
         )}
+
+        {/* Technical Chart + Support / Resistance */}
+        <div className="mt-4 rounded border border-line bg-ink-900/85 p-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-cyanx">Technicals · Support &amp; Resistance</span>
+            {ta && (
+              <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                <Badge kind={ta.signal === "BULLISH_BOUNCE" || ta.signal === "UPTREND" ? "PASS" : ta.signal === "AT_RESISTANCE" || ta.signal === "DOWNTREND" ? "REJECT" : "REVIEW"}>
+                  {ta.signal}
+                </Badge>
+                <span className="num text-slate-200">Bounce: <b>{ta.bounce_score.toFixed(0)}/100</b></span>
+                {ta.rsi_14 !== null && <span className="num text-slate-300">RSI: <b>{ta.rsi_14.toFixed(1)}</b></span>}
+              </div>
+            )}
+          </div>
+          {taLoading ? (
+            <div className="py-6 text-center text-[11px] text-slate-400">Loading OHLCV &amp; Support/Resistance…</div>
+          ) : ta ? (
+            <>
+              <TechnicalChart ta={ta} />
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                <span>{ta.summary}</span>
+                <span className="num text-[10px] text-slate-400">
+                  {ta.dist_to_support_pct !== null ? `Sup: -${ta.dist_to_support_pct}%` : ""}
+                  {ta.dist_to_resistance_pct !== null ? ` · Res: +${ta.dist_to_resistance_pct}%` : ""}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="py-4 text-center text-[11px] text-slate-400">Technical chart unavailable for this token yet.</div>
+          )}
+        </div>
 
         {/* Filter Security Check */}
         <div className="mt-4 rounded border border-line bg-ink-900/80 p-3">

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import desc, func, or_, select
 
 from app.agents.supervisor import LIVE_CONFIRMATION_PHRASE, Supervisor
+from app.engine.technicals import Candle, analyze_technicals
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
@@ -256,6 +257,45 @@ async def timeline(req: Request, opp_id: int) -> dict[str, Any]:
                              "indicators": chk.risk_indicators} if chk else None,
                 "analysis": {"score": ana.score, "tier": ana.tier, "confidence": ana.confidence, "factors": ana.factors,
                              "explanation": ana.explanation, "warnings": ana.warnings, "ai_review": ana.ai_review} if ana else None}
+
+
+@router.get("/tokens/{mint}/technicals")
+async def token_technicals(req: Request, mint: str) -> dict[str, Any]:
+    svc = sup(req).svc
+    pair_address: str | None = None
+    price_usd: float | None = None
+    buys_m5: int | None = None
+    sells_m5: int | None = None
+    snap_candles: list[Candle] = []
+    async with svc.db.session() as s:
+        tok = (await s.execute(select(Token).where(Token.mint == mint))).scalars().first()
+        if tok:
+            pair_address = tok.pair_address
+            snaps = list((await s.execute(
+                select(MarketSnapshot).where(MarketSnapshot.token_id == tok.id).order_by(desc(MarketSnapshot.created_at)).limit(48)
+            )).scalars())
+            snaps.reverse()
+            for sn in snaps:
+                if sn.price_usd and sn.price_usd > 0:
+                    ts = int((sn.created_at.timestamp()) if sn.created_at else 0)
+                    snap_candles.append(Candle(t=ts, o=sn.price_usd, h=sn.price_usd, l=sn.price_usd, c=sn.price_usd, v=sn.volume_m5 or 0.0))
+            if snaps:
+                last = snaps[-1]
+                price_usd, buys_m5, sells_m5 = last.price_usd, last.buys_m5, last.sells_m5
+
+    candles: list[Candle] = []
+    if pair_address:
+        try:
+            candles = await svc.gecko.ohlcv(pair_address, timeframe="minute", aggregate=1, limit=60)
+            if len(candles) < 5:
+                candles = await svc.gecko.ohlcv(pair_address, timeframe="minute", aggregate=5, limit=60)
+        except Exception:
+            candles = []
+    if len(candles) < 5 and len(snap_candles) >= 5:
+        candles = snap_candles
+    if not price_usd and candles:
+        price_usd = candles[-1].c
+    return analyze_technicals(candles, price_usd or 0.0, buys_m5=buys_m5, sells_m5=sells_m5)
 
 
 @router.get("/performance")

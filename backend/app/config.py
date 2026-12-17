@@ -26,6 +26,7 @@ class Settings(BaseSettings):
 
     # --- market data ---
     dexscreener_base_url: str = "https://api.dexscreener.com"
+    geckoterminal_base_url: str = "https://api.geckoterminal.com"
     pumpportal_ws_url: str = "wss://pumpportal.fun/api/data"
     rugcheck_base_url: str = "https://api.rugcheck.xyz"
     jupiter_base_url: str = "https://lite-api.jup.ag"

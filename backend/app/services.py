@@ -14,6 +14,7 @@ from app.db.session import Database
 from app.engine.brokers import PaperBroker
 from app.engine.config_store import ConfigStore
 from app.integrations.dexscreener import DexScreenerClient
+from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.http import HealthRegistry, HttpClient
 from app.integrations.jupiter import JupiterClient
 from app.integrations.pumpportal import PumpPortalClient
@@ -28,6 +29,7 @@ class Services:
     health: HealthRegistry
     config: ConfigStore
     dex: DexScreenerClient
+    gecko: GeckoTerminalClient
     pumpportal: PumpPortalClient
     rugcheck: RugCheckClient
     jupiter: JupiterClient
@@ -51,6 +53,7 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
     db = db or Database(settings.database_url)
     health = HealthRegistry()
     dex_http = HttpClient("dexscreener", settings.dexscreener_base_url, health.get("dexscreener"), rate_per_sec=4, transport=transport)
+    gecko_http = HttpClient("geckoterminal", settings.geckoterminal_base_url, health.get("geckoterminal"), rate_per_sec=2, transport=transport)
     rug_http = HttpClient("rugcheck", settings.rugcheck_base_url, health.get("rugcheck"), rate_per_sec=2, transport=transport)
     jup_headers = {"x-api-key": settings.jupiter_api_key.get_secret_value()} if settings.jupiter_api_key.get_secret_value() else None
     jup_http = HttpClient("jupiter", settings.jupiter_base_url, health.get("jupiter"), rate_per_sec=1.5, headers=jup_headers, transport=transport)
@@ -72,15 +75,16 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
 
     logger = LoggerAgent(db)
     dex = DexScreenerClient(dex_http)
+    gecko = GeckoTerminalClient(gecko_http)
     pumpportal = PumpPortalClient(health.get("pumpportal"), ws_url=settings.pumpportal_ws_url)
     rug = RugCheckClient(rug_http)
     jup = JupiterClient(jup_http)
     rpc = SolanaRpc(rpc_https)
     return Services(
-        settings=settings, db=db, health=health, config=ConfigStore(db), dex=dex, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
+        settings=settings, db=db, health=health, config=ConfigStore(db), dex=dex, gecko=gecko, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
         logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
         risk=RiskManager(logger), executor=ExecutorAgent(db, logger), paper_broker=PaperBroker(jup),
-        http_clients=[dex_http, rug_http, jup_http, *rpc_https],
+        http_clients=[dex_http, gecko_http, rug_http, jup_http, *rpc_https],
     )
 
 

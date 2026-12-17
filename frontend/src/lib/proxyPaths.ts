@@ -8,6 +8,7 @@ const ALLOWED: RegExp[] = [
   /^integrations$/,
   /^config$/,
   /^opportunities\/\d+\/timeline$/,
+  /^tokens\/[A-Za-z0-9]+\/technicals$/,
   /^control\/(kill-switch|resume|mode|scan-now|scan-pause|scan-start|live\/authorize|live\/revoke)$/,
   /^proposals\/\d+\/(approve|reject)$/,
   /^positions\/\d+\/close$/,
