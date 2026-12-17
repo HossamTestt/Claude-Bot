@@ -3,10 +3,10 @@
 @theme {
   --color-ink-950: #03060f;
   --color-ink-900: #060b1a;
-  --color-ink-850: #0a1226;
-  --color-ink-800: #0e1830;
-  --color-ink-700: #16233f;
-  --color-line: #1a2a4c;
+  --color-ink-850: #0b142c;
+  --color-ink-800: #101c3a;
+  --color-ink-700: #192b52;
+  --color-line: #253b68;
   --color-neon: #2f8cff;
   --color-cyanx: #22d3ee;
   --color-ai: #a855f7;
@@ -19,7 +19,7 @@
 html,
 body {
   background: var(--color-ink-950);
-  color: #dbe5ff;
+  color: #eef4ff;
   font-family: var(--font-sans);
 }
 
@@ -31,10 +31,10 @@ body {
 }
 
 .panel {
-  background: linear-gradient(180deg, rgba(14, 24, 48, 0.92), rgba(8, 14, 30, 0.92));
+  background: linear-gradient(180deg, rgba(16, 28, 58, 0.96), rgba(9, 16, 35, 0.96));
   border: 1px solid var(--color-line);
   border-radius: 10px;
-  box-shadow: 0 0 0 1px rgba(47, 140, 255, 0.04), 0 8px 30px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0 0 1px rgba(47, 140, 255, 0.08), 0 10px 32px rgba(0, 0, 0, 0.45);
 }
 
 .glow-neon {

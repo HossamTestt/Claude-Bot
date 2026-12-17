@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from app.agents.base import BaseAgent
 from app.integrations.dexscreener import DexScreenerClient, parse_pair
+from app.integrations.pumpportal import PumpPortalClient
 from app.schemas.agents import Candidate, MarketData
 from app.schemas.config import TradingConfig
 
@@ -35,15 +36,19 @@ class ScoutAgent(BaseAgent):
     code = "01"
     role = "Token discovery & market monitoring"
 
-    def __init__(self, dex: DexScreenerClient, logger=None) -> None:  # noqa: ANN001
+    def __init__(self, dex: DexScreenerClient, logger=None, pumpportal: PumpPortalClient | None = None) -> None:  # noqa: ANN001
         super().__init__(logger)
         self.dex = dex
+        self.pumpportal = pumpportal
 
     async def scan(self, cfg: TradingConfig, skip_mints: set[str], extra_mints: list[str] | None = None) -> list[Candidate]:
         """Discover candidates. `skip_mints` = recently processed / held / cooling-down tokens (dedup)."""
         async with self.task("scan") as ctx:
             discovered = await self.dex.latest_solana_mints()
             sources = dict(discovered)
+            if self.pumpportal is not None:
+                for m, src in self.pumpportal.recent_mints():
+                    sources.setdefault(m, src)
             for m in extra_mints or []:
                 sources.setdefault(m, "watchlist")
             mints = [m for m in sources if m not in skip_mints and m not in IGNORED_MINTS]

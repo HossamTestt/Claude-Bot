@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { age, ago, pct, price, scoreColor, short, signedUsd, time, usd } from "@/lib/format";
-import type { AnalystRow, Dashboard, FilterRow, FlowRow, Integration, LogRow, PositionRow, Proposal } from "@/lib/types";
+import type { AnalystRow, Dashboard, FilterRow, FlowRow, Integration, LogRow, PositionRow, Proposal, PumpFeedRow } from "@/lib/types";
+import type { SelectedToken } from "./TokenDetailModal";
 import { EquityCurve } from "./EquityCurve";
 import { Badge, Empty, Meter, Panel, Stat } from "./ui";
 
@@ -21,13 +22,81 @@ const STATE_TONE: Record<string, string> = {
 };
 
 // ------------------------------------------------------------------ market flow
-export function MarketFlow({ rows }: { rows: FlowRow[] | undefined }) {
+export function MarketFlow({
+  rows,
+  pumpFeed,
+  onSelect,
+}: {
+  rows: FlowRow[] | undefined;
+  pumpFeed?: PumpFeedRow[];
+  onSelect?: (sel: SelectedToken) => void;
+}) {
+  const [view, setView] = useState<"pipeline" | "pump">("pipeline");
+  const pumpCount = pumpFeed?.length ?? 0;
   return (
-    <Panel title="Live Market Flow" accent="cyan" right={<span className="text-[10px] text-slate-500">{rows ? `${rows.length} recent` : ""}</span>} bodyClass="p-0">
-      {!rows ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No tokens discovered yet. The Scout runs on the configured scan interval.</Empty> : (
+    <Panel
+      title="Live Market Flow"
+      accent="cyan"
+      right={
+        <div className="flex items-center gap-1.5 text-[10px]">
+          <button
+            type="button"
+            onClick={() => setView("pipeline")}
+            className={`rounded px-2 py-0.5 font-medium transition ${view === "pipeline" ? "bg-cyanx/25 text-cyan-200 ring-1 ring-cyanx/40" : "text-slate-300 hover:text-white"}`}
+          >
+            Pipeline {rows ? `(${rows.length})` : ""}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView("pump")}
+            className={`rounded px-2 py-0.5 font-medium transition ${view === "pump" ? "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40" : "text-slate-300 hover:text-white"}`}
+          >
+            Pump.fun Live ({pumpCount})
+          </button>
+        </div>
+      }
+      bodyClass="p-0"
+    >
+      {view === "pump" ? (
+        !pumpFeed ? <Empty>Loading…</Empty> : pumpFeed.length === 0 ? <Empty>Waiting for live PumpPortal WebSocket events…</Empty> : (
+          <div className="scroll-thin max-h-[360px] overflow-auto">
+            <table className="w-full text-left text-[11px]">
+              <thead className="sticky top-0 bg-ink-850 text-[10px] tracking-wider text-slate-400 uppercase">
+                <tr>
+                  <th className="px-3 py-1.5">Token</th><th className="px-2">Event</th><th className="px-2">Pool</th>
+                  <th className="px-2 text-right">MCap (SOL)</th><th className="px-2 text-right">Init Buy (SOL)</th><th className="px-3 text-right">Seen</th>
+                </tr>
+              </thead>
+              <tbody className="num">
+                {pumpFeed.map((p, idx) => (
+                  <tr
+                    key={`${p.mint}-${p.received_at}-${idx}`}
+                    onClick={() => onSelect?.({ kind: "pump", row: p })}
+                    className="cursor-pointer border-t border-line/70 transition hover:bg-ink-700/60"
+                  >
+                    <td className="px-3 py-1.5">
+                      <div className="font-semibold text-white">{p.symbol ?? p.name ?? "?"} <span className="font-normal text-slate-300">{p.name && p.symbol ? p.name : ""}</span></div>
+                      <div className="text-[10px] text-slate-400" title={p.mint}>{short(p.mint)}</div>
+                    </td>
+                    <td className="px-2">
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${p.tx_type === "migrate" ? "bg-purple-500/25 text-purple-200" : "bg-emerald-500/25 text-emerald-200"}`}>
+                        {p.tx_type}
+                      </span>
+                    </td>
+                    <td className="px-2 text-slate-200">{p.pool}</td>
+                    <td className="px-2 text-right text-slate-200">{p.market_cap_sol === null ? "—" : p.market_cap_sol.toFixed(2)}</td>
+                    <td className="px-2 text-right text-slate-200">{p.sol_amount === null ? "—" : p.sol_amount.toFixed(3)}</td>
+                    <td className="px-3 text-right text-slate-300">{ago(p.received_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : !rows ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No tokens discovered yet. The Scout runs on the configured scan interval.</Empty> : (
         <div className="scroll-thin max-h-[360px] overflow-auto">
           <table className="w-full text-left text-[11px]">
-            <thead className="sticky top-0 bg-ink-850 text-[10px] tracking-wider text-slate-500 uppercase">
+            <thead className="sticky top-0 bg-ink-850 text-[10px] tracking-wider text-slate-400 uppercase">
               <tr>
                 <th className="px-3 py-1.5">Token</th><th className="px-2">Age</th><th className="px-2 text-right">MCap</th>
                 <th className="px-2 text-right">Liquidity</th><th className="px-2 text-right">Vol 1h</th><th className="px-2 text-right">1h</th>
@@ -36,18 +105,22 @@ export function MarketFlow({ rows }: { rows: FlowRow[] | undefined }) {
             </thead>
             <tbody className="num">
               {rows.map((r) => (
-                <tr key={r.opportunity_id} className="border-t border-line/60 hover:bg-ink-800/60">
+                <tr
+                  key={r.opportunity_id}
+                  onClick={() => onSelect?.({ kind: "flow", row: r })}
+                  className="cursor-pointer border-t border-line/70 transition hover:bg-ink-700/60"
+                >
                   <td className="px-3 py-1.5">
-                    <div className="font-semibold text-slate-100">{r.symbol ?? "?"}</div>
-                    <div className="text-[10px] text-slate-500" title={r.mint}>{short(r.mint)} · {ago(r.discovered_at)}</div>
+                    <div className="font-semibold text-white">{r.symbol ?? "?"}</div>
+                    <div className="text-[10px] text-slate-400" title={r.mint}>{short(r.mint)} · {ago(r.discovered_at)}</div>
                   </td>
-                  <td className="px-2 text-slate-300">{age(r.age_minutes)}</td>
-                  <td className="px-2 text-right text-slate-300">{usd(r.market_cap_usd)}</td>
-                  <td className="px-2 text-right text-slate-300">{usd(r.liquidity_usd)}</td>
-                  <td className="px-2 text-right text-slate-300">{usd(r.volume_h1)}</td>
-                  <td className={`px-2 text-right ${r.price_change_h1 === null ? "text-slate-500" : r.price_change_h1 >= 0 ? "text-emerald-400" : "text-red-400"}`}>{pct(r.price_change_h1, 1, true)}</td>
+                  <td className="px-2 text-slate-200">{age(r.age_minutes)}</td>
+                  <td className="px-2 text-right text-slate-200">{usd(r.market_cap_usd)}</td>
+                  <td className="px-2 text-right text-slate-200">{usd(r.liquidity_usd)}</td>
+                  <td className="px-2 text-right text-slate-200">{usd(r.volume_h1)}</td>
+                  <td className={`px-2 text-right ${r.price_change_h1 === null ? "text-slate-400" : r.price_change_h1 >= 0 ? "text-emerald-400" : "text-red-400"}`}>{pct(r.price_change_h1, 1, true)}</td>
                   <td className={`px-2 text-right font-bold ${scoreColor(r.score)}`}>{r.score === null ? "—" : r.score.toFixed(0)}</td>
-                  <td className={`px-3 text-[10px] ${STATE_TONE[r.state] ?? "text-slate-400"}`}>{r.state.replaceAll("_", " ")}</td>
+                  <td className={`px-3 text-[10px] font-medium ${STATE_TONE[r.state] ?? "text-slate-300"}`}>{r.state.replaceAll("_", " ")}</td>
                 </tr>
               ))}
             </tbody>
@@ -59,29 +132,45 @@ export function MarketFlow({ rows }: { rows: FlowRow[] | undefined }) {
 }
 
 // ------------------------------------------------------------------ scout
-export function ScoutPanel({ d }: { d: Dashboard | null }) {
+export function ScoutPanel({ d, onSelect }: { d: Dashboard | null; onSelect?: (sel: SelectedToken) => void }) {
   const scout = d?.agents.find((a) => a.name === "SCOUT") as Record<string, unknown> | undefined;
   const st = d?.status;
   const scan = d?.config?.scan_interval_seconds as number | undefined;
-  const opps = d?.market_flow.filter((r) => r.tier === "OPPORTUNITY" || r.tier === "HIGH_PRIORITY") ?? [];
+  const opps = useMemo(() => {
+    const qualified = d?.market_flow.filter((r) => r.tier === "OPPORTUNITY" || r.tier === "HIGH_PRIORITY" || r.tier === "WATCHLIST") ?? [];
+    if (qualified.length > 0) return qualified;
+    return (d?.market_flow ?? [])
+      .filter((r) => r.score !== null)
+      .slice()
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  }, [d?.market_flow]);
   return (
-    <Panel title="Scout" code="01" accent="cyan">
+    <Panel title="Scout · Candidate Output" code="01" accent="cyan">
       {!d ? <Empty>Loading…</Empty> : (
         <div className="space-y-3">
           <div className="grid grid-cols-3 gap-2">
-            <Stat label="Scans" value={st?.scan_count ?? 0} sub={`every ${scan ?? "?"}s`} />
+            <Stat label="Scans" value={st?.scan_count ?? 0} sub={st?.scan_paused ? "paused" : `every ${scan ?? "?"}s`} />
             <Stat label="Last scan" value={ago(st?.last_scan_at)} />
             <Stat label="Discovered" value={(scout?.last_discovered as number | undefined) ?? "n/a"} sub={`${(scout?.last_candidates as number | undefined) ?? 0} analysed`} />
           </div>
           <div>
-            <div className="mb-1 text-[10px] tracking-wider text-slate-500 uppercase">Opportunities (score ≥ threshold)</div>
-            {opps.length === 0 ? <div className="text-[11px] text-slate-500">None in recent scans.</div> : (
+            <div className="mb-1 flex items-center justify-between text-[10px] tracking-wider text-slate-400 uppercase">
+              <span>Top Agent Candidates</span>
+              <span className={st?.autonomous ? "text-emerald-300" : "text-amber-300"}>
+                {st?.autonomous ? "Auto-trade ON" : "Signal-only"}
+              </span>
+            </div>
+            {opps.length === 0 ? <div className="text-[11px] text-slate-400">Waiting for a token to pass Filter &amp; get scored…</div> : (
               <ul className="space-y-1">
                 {opps.slice(0, 6).map((o) => (
-                  <li key={o.opportunity_id} className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-slate-200">{o.symbol}</span>
-                    <span className={`num ${scoreColor(o.score)}`}>{o.score?.toFixed(1)}</span>
-                    <Badge kind={o.tier ?? undefined}>{o.tier}</Badge>
+                  <li
+                    key={o.opportunity_id}
+                    onClick={() => onSelect?.({ kind: "flow", row: o })}
+                    className="flex cursor-pointer items-center justify-between rounded px-1.5 py-0.5 text-[11px] transition hover:bg-ink-700/60"
+                  >
+                    <span className="font-semibold text-white">{o.symbol ?? "?"}</span>
+                    <span className={`num font-bold ${scoreColor(o.score)}`}>{o.score?.toFixed(1)}</span>
+                    <Badge kind={o.tier ?? undefined}>{o.tier === "REJECT" ? "TOP PASS" : o.tier}</Badge>
                   </li>
                 ))}
               </ul>

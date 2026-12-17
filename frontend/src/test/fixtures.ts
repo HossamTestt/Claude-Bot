@@ -20,6 +20,7 @@ export function dashboard(over: Partial<Dashboard> = {}): Dashboard {
       stop_loss_pct: 6, take_profit_pct: 25, trailing_activation_pct: 12, trailing_distance_pct: 6, max_position_pct: 2 },
     positions: [],
     market_flow: [],
+    pump_feed: [],
     filter: { counts: {}, recent: [] },
     analyst: [],
     proposals: [],
@@ -29,7 +30,7 @@ export function dashboard(over: Partial<Dashboard> = {}): Dashboard {
       worst_trade: null, max_drawdown_realized_usd: 0, max_drawdown_equity_pct: null, total_fees_usd: 0 },
     equity_curve: [],
     integrations: [],
-    config: { scan_interval_seconds: 45 },
+    config: { scan_interval_seconds: 10 },
     ...over,
   };
 }

@@ -16,6 +16,7 @@ from app.engine.config_store import ConfigStore
 from app.integrations.dexscreener import DexScreenerClient
 from app.integrations.http import HealthRegistry, HttpClient
 from app.integrations.jupiter import JupiterClient
+from app.integrations.pumpportal import PumpPortalClient
 from app.integrations.rugcheck import RugCheckClient
 from app.integrations.solana_rpc import SolanaRpc
 
@@ -27,6 +28,7 @@ class Services:
     health: HealthRegistry
     config: ConfigStore
     dex: DexScreenerClient
+    pumpportal: PumpPortalClient
     rugcheck: RugCheckClient
     jupiter: JupiterClient
     rpc: SolanaRpc
@@ -40,6 +42,7 @@ class Services:
     http_clients: list[HttpClient]
 
     async def aclose(self) -> None:
+        await self.pumpportal.stop()
         for c in self.http_clients:
             await c.aclose()
 
@@ -69,12 +72,13 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
 
     logger = LoggerAgent(db)
     dex = DexScreenerClient(dex_http)
+    pumpportal = PumpPortalClient(health.get("pumpportal"), ws_url=settings.pumpportal_ws_url)
     rug = RugCheckClient(rug_http)
     jup = JupiterClient(jup_http)
     rpc = SolanaRpc(rpc_https)
     return Services(
-        settings=settings, db=db, health=health, config=ConfigStore(db), dex=dex, rugcheck=rug, jupiter=jup, rpc=rpc,
-        logger=logger, scout=ScoutAgent(dex, logger), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
+        settings=settings, db=db, health=health, config=ConfigStore(db), dex=dex, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
+        logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
         risk=RiskManager(logger), executor=ExecutorAgent(db, logger), paper_broker=PaperBroker(jup),
         http_clients=[dex_http, rug_http, jup_http, *rpc_https],
     )

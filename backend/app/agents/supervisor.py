@@ -74,6 +74,7 @@ class Supervisor(BaseAgent):
         self.last_monitor_at: datetime | None = None
         self.price_fail_since: dict[int, datetime] = {}
         self.exec_fail_streak = 0
+        self.scan_paused = False
 
     MAX_EXEC_FAIL_STREAK = 3
 
@@ -115,14 +116,29 @@ class Supervisor(BaseAgent):
                                   {"halted": self.svc.risk.halted})
         if run_loops:
             self._stopping.clear()
+            self.svc.pumpportal.start()
             self._tasks = [
-                asyncio.create_task(self._loop("scan", self.scan_cycle, lambda: self.cfg.scan_interval_seconds)),
+                asyncio.create_task(self._loop("scan", self._scheduled_scan, lambda: self.cfg.scan_interval_seconds)),
                 asyncio.create_task(self._loop("monitor", self.monitor_cycle, lambda: self.cfg.monitor_interval_seconds)),
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
             ]
 
+    async def _scheduled_scan(self) -> None:
+        if self.scan_paused:
+            return
+        await self.scan_cycle()
+
+    async def pause_scan(self) -> None:
+        self.scan_paused = True
+        await self.svc.logger.log("INFO", self.name, "scan_paused", "Automatic scanning paused by user")
+
+    async def resume_scan(self) -> None:
+        self.scan_paused = False
+        await self.svc.logger.log("INFO", self.name, "scan_resumed", "Automatic scanning resumed by user")
+
     async def stop(self) -> None:
         self._stopping.set()
+        await self.svc.pumpportal.stop()
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -743,6 +759,7 @@ class Supervisor(BaseAgent):
             "mode": self.cfg.mode.value,
             "execution_mode": (self.execution_broker().mode if self.execution_broker() else None),
             "autonomous": self.cfg.autonomous,
+            "scan_paused": self.scan_paused,
             "halted": self.svc.risk.halted,
             "halt_reason": self.svc.risk.halt_reason,
             "live_trading_enabled_env": self.svc.settings.live_trading_enabled,

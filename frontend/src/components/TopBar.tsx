@@ -49,7 +49,21 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
     }
   }
 
-  const sysState = !st ? "UNKNOWN" : st.halted ? "HALTED" : st.running ? "RUNNING" : "STOPPED";
+  async function toggleScan() {
+    setBusy(true);
+    try {
+      const endpoint = st?.scan_paused ? "control/scan-start" : "control/scan-pause";
+      await api(endpoint, { method: "POST" });
+      setMsg(st?.scan_paused ? "Scanner started." : "Scanner paused.");
+    } catch (e) {
+      setMsg(`Scan toggle failed: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  }
+
+  const sysState = !st ? "UNKNOWN" : st.halted ? "HALTED" : st.scan_paused ? "PAUSED" : st.running ? "RUNNING" : "STOPPED";
 
   return (
     <header className="panel flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3">
@@ -98,7 +112,18 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        {msg && <span className="max-w-64 truncate text-[11px] text-slate-400" role="status">{msg}</span>}
+        {msg && <span className="max-w-64 truncate text-[11px] text-slate-300" role="status">{msg}</span>}
+        <button
+          onClick={toggleScan}
+          disabled={busy || !data}
+          className={`rounded-md border px-3 py-2 text-xs font-bold tracking-wider disabled:opacity-40 ${
+            st?.scan_paused
+              ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
+              : "border-cyanx/60 bg-cyanx/15 text-cyan-200 hover:bg-cyanx/25"
+          }`}
+        >
+          {st?.scan_paused ? "▶ START SCAN" : "❚❚ PAUSE SCAN"}
+        </button>
         {st?.halted ? (
           <button onClick={resume} disabled={busy || !data} className="rounded-md border border-emerald-500/60 bg-emerald-500/10 px-3 py-2 text-xs font-bold tracking-wider text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40">
             RESUME TRADING

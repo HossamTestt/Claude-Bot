@@ -22,6 +22,7 @@ export interface Status {
   mode: Mode;
   execution_mode: string | null;
   autonomous: boolean;
+  scan_paused?: boolean;
   halted: boolean;
   halt_reason: string | null;
   live_trading_enabled_env: boolean;
@@ -192,6 +193,22 @@ export interface Integration {
   error_count: number;
 }
 
+export interface PumpFeedRow {
+  mint: string;
+  symbol: string | null;
+  name: string | null;
+  tx_type: "create" | "migrate";
+  source: string;
+  pool: string;
+  market_cap_sol: number | null;
+  sol_amount: number | null;
+  initial_buy: number | null;
+  v_sol_in_bonding_curve: number | null;
+  trader: string | null;
+  signature: string | null;
+  received_at: string;
+}
+
 export interface Dashboard {
   generated_at: string;
   status: Status;
@@ -200,6 +217,7 @@ export interface Dashboard {
   risk: Risk;
   positions: PositionRow[];
   market_flow: FlowRow[];
+  pump_feed?: PumpFeedRow[];
   filter: { counts: Record<string, number>; recent: FilterRow[] };
   analyst: AnalystRow[];
   proposals: Proposal[];

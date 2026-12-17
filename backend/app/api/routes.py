@@ -108,6 +108,7 @@ async def dashboard(req: Request) -> dict[str, Any]:
                 "volume_h24": snap.volume_h24 if snap else None, "price_change_h1": snap.price_change_h1 if snap else None,
             })
         out["market_flow"] = flow
+        out["pump_feed"] = svc.pumpportal.recent_events(limit=40)
 
         # ---- filter results ----
         checks = list((await s.execute(select(SecurityCheck, Token).join(Token, Token.id == SecurityCheck.token_id)
@@ -351,6 +352,18 @@ async def scan_now(req: Request) -> dict[str, Any]:
     if s_._pipeline_lock.locked():
         raise HTTPException(409, "scan already in progress")
     return await s_.scan_cycle()
+
+
+@router.post("/control/scan-pause", dependencies=control)
+async def scan_pause(req: Request) -> dict[str, Any]:
+    await sup(req).pause_scan()
+    return {"scan_paused": True}
+
+
+@router.post("/control/scan-start", dependencies=control)
+async def scan_start(req: Request) -> dict[str, Any]:
+    await sup(req).resume_scan()
+    return {"scan_paused": False}
 
 
 @router.post("/proposals/{prop_id}/{decision}", dependencies=control)
