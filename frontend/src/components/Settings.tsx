@@ -31,6 +31,13 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
     { key: "trailing_distance_pct", label: "Trailing distance %", step: 0.5 },
     { key: "max_hold_minutes", label: "Max hold (min)" },
   ] },
+  { title: "Scalping (dip re-entry)", fields: [
+    { key: "scalp_pullback_pct", label: "Min dip pullback %", step: 1 },
+    { key: "scalp_min_buys_m5", label: "Min 5m buys on bounce" },
+    { key: "scalp_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
+    { key: "scalp_max_reentries", label: "Max re-entries / token" },
+    { key: "scalp_reentry_cooldown_minutes", label: "Re-entry cooldown (min)", step: 0.5 },
+  ] },
   { title: "Risk limits", fields: [
     { key: "max_open_positions", label: "Max open positions" },
     { key: "max_portfolio_exposure_pct", label: "Max exposure %", step: 0.5 },
@@ -151,6 +158,17 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             <button disabled={busy} className={modeBtn("APPROVAL", "border-amber-400/60 bg-amber-400/10 text-amber-200")} onClick={() => action("control/mode", { mode: "APPROVAL" }, "Mode: APPROVAL")}>APPROVAL</button>
             <span className={modeBtn("LIVE", "border-red-500/70 bg-red-500/15 text-red-200")}>LIVE {st?.live_authorized ? "· AUTHORIZED" : "· LOCKED"}</span>
             <label className="ml-auto flex items-center gap-2 text-[11px] text-slate-300">
+              <input type="checkbox" checked={Boolean(cfg.scalp_enabled)} onChange={async () => {
+                setBusy(true);
+                try {
+                  const r = await api<{ trading: Cfg }>("config", { method: "PATCH", body: { values: { scalp_enabled: !cfg.scalp_enabled } } });
+                  setCfg(r.trading);
+                  setMsg({ ok: true, text: `Scalping ${r.trading.scalp_enabled ? "enabled" : "disabled"}.` });
+                  onChanged();
+                } catch (e) { setMsg({ ok: false, text: `Error: ${(e as Error).message}` }); } finally { setBusy(false); }
+              }} disabled={busy} /> Scalping mode
+            </label>
+            <label className="flex items-center gap-2 text-[11px] text-slate-300">
               <input type="checkbox" checked={Boolean(cfg.autonomous)} onChange={toggleAutonomous} disabled={busy} /> Autonomous execution
             </label>
           </div>

@@ -80,7 +80,17 @@ def consecutive_losses(closed_desc: list[Position]) -> int:
     return n
 
 
-async def portfolio_state(s: AsyncSession, mode: str, cash_usd: float, cooldown_minutes: float, now: datetime | None = None) -> tuple[PortfolioState, dict[str, Any]]:
+async def portfolio_state(
+    s: AsyncSession,
+    mode: str,
+    cash_usd: float,
+    cooldown_minutes: float,
+    now: datetime | None = None,
+    *,
+    scalp_enabled: bool = False,
+    scalp_cooldown_minutes: float = 1.0,
+    scalp_max_reentries: int = 3,
+) -> tuple[PortfolioState, dict[str, Any]]:
     now = now or datetime.now(UTC)
     ds = day_start(now)
     opens = await open_positions(s, mode)
@@ -97,7 +107,26 @@ async def portfolio_state(s: AsyncSession, mode: str, cash_usd: float, cooldown_
     trades_today = (await s.execute(select(func.count(Order.id)).where(Order.mode == mode, Order.side == "BUY", Order.status == "FILLED", Order.created_at >= ds))).scalar_one()
     recent_closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at.desc()).limit(50))).scalars())
     cooldown_cut = now.timestamp() - cooldown_minutes * 60
-    cooldown = {p.token.mint for p in recent_closed if p.closed_at and _aware(p.closed_at).timestamp() >= cooldown_cut}
+    scalp_cut = now.timestamp() - scalp_cooldown_minutes * 60
+    win_counts: dict[str, int] = {}
+    for p in recent_closed:
+        if (p.realized_pnl_usd or 0) > 0:
+            win_counts[p.token.mint] = win_counts.get(p.token.mint, 0) + 1
+    cooldown: set[str] = set()
+    for p in recent_closed:
+        if not p.closed_at:
+            continue
+        ts = _aware(p.closed_at).timestamp()
+        mint = p.token.mint
+        can_scalp = (
+            scalp_enabled
+            and (p.realized_pnl_usd or 0) > 0
+            and p.exit_reason in ("TRAILING_STOP", "TAKE_PROFIT")
+            and win_counts.get(mint, 0) <= scalp_max_reentries
+        )
+        cut = scalp_cut if can_scalp else cooldown_cut
+        if ts >= cut:
+            cooldown.add(mint)
     pf = PortfolioState(
         equity_usd=equity, cash_usd=cash_usd, exposure_usd=exposure, open_positions=len(opens),
         day_start_equity_usd=day_start_equity, trades_today=int(trades_today),

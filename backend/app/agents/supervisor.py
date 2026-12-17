@@ -51,6 +51,26 @@ def _aware(dt: datetime | None) -> datetime | None:
     return dt
 
 
+def is_scalp_bounce_ready(cand: Candidate, ref_price: float, cfg: TradingConfig) -> tuple[bool, str]:
+    """Check whether a previously exited profitable token has dipped and is bouncing with buy pressure."""
+    px = cand.market.price_usd
+    if not px or px <= 0 or ref_price <= 0:
+        return False, "price unavailable for scalp check"
+    pullback_pct = (ref_price - px) / ref_price * 100
+    if pullback_pct < cfg.scalp_pullback_pct:
+        return False, f"pullback {pullback_pct:.1f}% < {cfg.scalp_pullback_pct:.1f}%"
+    buys = cand.market.buys_m5 or 0
+    sells = cand.market.sells_m5 or 0
+    if buys < cfg.scalp_min_buys_m5:
+        return False, f"m5 buys {buys} < {cfg.scalp_min_buys_m5}"
+    if buys < cfg.scalp_min_buy_ratio * max(sells, 1):
+        return False, f"buy/sell {buys}/{sells} < {cfg.scalp_min_buy_ratio:.2f}x"
+    chg_m5 = cand.market.price_change_m5
+    if chg_m5 is None or chg_m5 <= 0:
+        return False, "m5 momentum not positive yet"
+    return True, f"scalp bounce: -{pullback_pct:.1f}% dip, {buys} buys vs {sells} sells, m5 +{chg_m5:.1f}%"
+
+
 class Supervisor(BaseAgent):
     name = "SUPERVISOR"
     code = "07"
@@ -251,13 +271,39 @@ class Supervisor(BaseAgent):
                 watch = list((await s.execute(select(Token.mint).join(Opportunity, Opportunity.token_id == Token.id)
                                               .where(Opportunity.state == State.WATCHLIST.value, Opportunity.created_at >= now - timedelta(hours=3))
                                               .distinct().limit(20))).scalars())
-            cands = await self.svc.scout.scan(cfg, recent | held | pend, extra_mints=watch)
+                scalp_targets: dict[str, float] = {}
+                if cfg.scalp_enabled:
+                    mode_val = (self.execution_broker().mode if self.execution_broker() else cfg.mode.value)
+                    closed_wins = list((await s.execute(
+                        select(Position, Token.mint)
+                        .join(Token, Token.id == Position.token_id)
+                        .where(
+                            Position.mode == mode_val,
+                            Position.status == "CLOSED",
+                            Position.closed_at >= now - timedelta(hours=3),
+                            Position.exit_reason.in_(("TRAILING_STOP", "TAKE_PROFIT")),
+                            Position.realized_pnl_usd > 0,
+                        )
+                        .order_by(Position.closed_at.desc())
+                        .limit(30)
+                    )).all())
+                    win_counts: dict[str, int] = {}
+                    for _, m in closed_wins:
+                        win_counts[m] = win_counts.get(m, 0) + 1
+                    for pos, m in closed_wins:
+                        if m in held or m in pend or win_counts.get(m, 0) > cfg.scalp_max_reentries:
+                            continue
+                        if m not in scalp_targets:
+                            scalp_targets[m] = max(pos.high_water_price_usd or 0.0, pos.last_price_usd or 0.0, pos.entry_price_usd)
+            skip = (recent - set(scalp_targets)) | held | pend
+            extra = list(dict.fromkeys([*watch, *scalp_targets.keys()]))
+            cands = await self.svc.scout.scan(cfg, skip, extra_mints=extra)
             summary = {"candidates": len(cands), "passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
             for c in cands:
                 if self._stopping.is_set():
                     break
                 try:
-                    res = await self.process_candidate(c)
+                    res = await self.process_candidate(c, scalp_ref_price=scalp_targets.get(c.mint))
                     for k in ("passed", "rejected", "review", "opportunities", "entries"):
                         summary[k] += res.get(k, 0)
                 except Exception as e:
@@ -293,7 +339,7 @@ class Supervisor(BaseAgent):
             opp = await lifecycle.create(s, tok.id, "SCOUT", {"source": c.discovery_source, "signals": c.signals, "price_usd": m.price_usd})
             return tok.id, snap.id, opp.id
 
-    async def process_candidate(self, c: Candidate) -> dict[str, int]:
+    async def process_candidate(self, c: Candidate, scalp_ref_price: float | None = None) -> dict[str, int]:
         cfg = self.cfg
         out = {"passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
         token_id, snap_id, opp_id = await self._persist_candidate(c)
@@ -343,6 +389,12 @@ class Supervisor(BaseAgent):
         await self.svc.logger.log("INFO", "ANALYST", "token_scored", f"{label}: {ana.explanation}", {"mint": c.mint, "score": ana.score, "tier": ana.tier.value})
         if ana.tier not in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY):
             return out
+        if scalp_ref_price is not None:
+            ok, reason = is_scalp_bounce_ready(c, scalp_ref_price, cfg)
+            if not ok:
+                await self.svc.logger.log("INFO", "RISK", "scalp_waiting", f"{label}: {reason}", {"mint": c.mint})
+                return out
+            await self.svc.logger.log("INFO", "RISK", "scalp_reentry", f"{label}: {reason}", {"mint": c.mint})
         out["opportunities"] += 1
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
         out["entries"] += 1 if entered else 0
@@ -352,7 +404,12 @@ class Supervisor(BaseAgent):
     async def _portfolio(self, mode: str):  # noqa: ANN202
         cash = await self.cash_usd(mode)
         async with self.svc.db.session() as s:
-            return await portfolio_state(s, mode, cash, self.cfg.token_cooldown_minutes)
+            return await portfolio_state(
+                s, mode, cash, self.cfg.token_cooldown_minutes,
+                scalp_enabled=self.cfg.scalp_enabled,
+                scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
+                scalp_max_reentries=self.cfg.scalp_max_reentries,
+            )
 
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport) -> bool:
         cfg = self.cfg
@@ -623,7 +680,12 @@ class Supervisor(BaseAgent):
     async def snapshot_portfolio(self, mode: str) -> dict[str, Any]:
         cash = await self.cash_usd(mode)
         async with self.svc.db.session() as s:
-            pf, extra = await portfolio_state(s, mode, cash, self.cfg.token_cooldown_minutes)
+            pf, extra = await portfolio_state(
+                s, mode, cash, self.cfg.token_cooldown_minutes,
+                scalp_enabled=self.cfg.scalp_enabled,
+                scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
+                scalp_max_reentries=self.cfg.scalp_max_reentries,
+            )
             closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at))).scalars())
             m = metrics_from_closed(closed)
             s.add(PortfolioSnapshot(mode=mode, cash_usd=cash, positions_value_usd=pf.exposure_usd, equity_usd=pf.equity_usd,

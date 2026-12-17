@@ -82,6 +82,12 @@ class TradingConfig(BaseModel):
     max_pool_share_pct: float = Field(1.0, gt=0, le=100)  # position ≤ x% of pool liquidity
     max_hold_minutes: float = Field(240, gt=0)
     token_cooldown_minutes: float = Field(120, ge=0)
+    scalp_enabled: bool = True
+    scalp_pullback_pct: float = Field(10.0, ge=1.0, le=80.0)
+    scalp_min_buys_m5: int = Field(8, ge=1)
+    scalp_min_buy_ratio: float = Field(1.25, ge=1.0, le=10.0)
+    scalp_max_reentries: int = Field(3, ge=1, le=20)
+    scalp_reentry_cooldown_minutes: float = Field(1.0, ge=0.0, le=60.0)
     emergency_action: EmergencyAction = EmergencyAction.CLOSE_ALL
     min_sol_reserve: float = Field(0.05, ge=0)  # live: keep for fees
 
