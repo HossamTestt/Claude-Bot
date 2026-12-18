@@ -180,9 +180,12 @@ def analyze_technicals(
     else:
         signal = "NEUTRAL"
 
+    recent_high = max(c.h for c in candles[-30:])
     return {
         "signal": signal,
         "bounce_score": score,
+        "recent_high": recent_high,
+        "pullback_from_high_pct": round((recent_high - current_price) / recent_high * 100, 2) if recent_high > 0 else None,
         "rsi_14": rsi14,
         "ema_9": ema9,
         "ema_21": ema21,

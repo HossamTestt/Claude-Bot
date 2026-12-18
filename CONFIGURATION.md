@@ -69,22 +69,57 @@ Pick the strategy in **Settings → Strategy** or from Telegram (`/snipe`, `/sta
 the exit rules of the strategy they were opened with.
 
 **STANDARD**: the full security filter must PASS and the Analyst score must reach `min_score` (80).
-Positions are 2% of equity, with stop -6%, trailing from +12%, take-profit +25% and a 4-hour max hold.
+Positions are 1% of equity (max $10), with stop -10%, trailing from +8% (4% distance), take-profit +20% and a
+30-minute max hold.
 
-**SNIPE ("snatch & run")** skips the slow score and LP-lock rules but only trades a *real* token:
+**SNIPE** runs three independent profiles, each with its own filters. Toggle them in **Settings → Profiles**
+(`snipe_profiles`). Every position records the profile it was opened with.
 
-| Check | Default | Why |
-|---|---|---|
-| Can exit | no freeze authority, sell tax, restrictive Token-2022, rug flag or honeypot flow; liquidity ≥ $10k | never buy what you can't sell |
-| Real trading | ≥ 150 txns/h, sellers ≥ 25% of txns, ≥ $15k volume/h, avg trade ≤ $2,500, volume ≤ 15× liquidity | real two-sided market, not wash trading |
-| Real holders | ≥ 150 holders, top-10 ≤ 50%, largest ≤ 20%, mint authority revoked, pair ≥ 5 min old | not a fresh insider token |
-| Entry setup | ≥ 15 buys in 5m and buys ≥ 1.3× sells; chart (1-min candles): not downtrend / at resistance, score ≥ 60, RSI ≤ 72, ≥ 6% room to resistance; either MOMENTUM (5m +1%…+30%, EMA9 > EMA21) or BOUNCE (green candle off support) | trade a setup, not noise |
-| Exit | take-profit +10%, trailing from +5% (3% distance), stop -6%, max hold 10 min | take the gain and leave |
-| Re-entry | same token again after 5 min (win) or 30 min (loss), max 4 trades per token per 6 h, only on a new setup | repeat what works without revenge trading |
-| Size | 5% of equity (max $50), ≤ 5 open, ≤ 30% exposure; halt after 6 losses in a row or -15% in a day | small bets |
+| Profile | Trades | Data | Entry needs |
+|---|---|---|---|
+| `PUMP_FUN_EARLY_LAUNCH` | tokens still on the Pump.fun bonding curve, ≤ 15 min old | PumpPortal `subscribeNewToken` (free) + Solana RPC: curve account, curve transactions, largest holders | watched for `early_observation_seconds` (60 s) first; curve 3–60% sold, ≥ 2 SOL real, buy+sell round trip ≤ 6%; ≥ 20 trades, ≥ 15 buys, ≥ 3 sells, buys ≥ 1.3× sells, ≥ 12 unique buyers; creator ≤ 10% and has not sold; top-10 ≤ 35%, largest ≤ 10%; ≤ 3 bundled buys in the creation slot; one buyer ≤ 30% of buy volume; ≤ 40% buy-and-sell wallets; curve price +3%…+80% over the window; no freeze/mint authority |
+| `PUMPSWAP_DEX` | graduated tokens / new pools (DexScreener dex `pumpswap`, or a PumpPortal migration), pool ≤ 24 h old | DexScreener + RugCheck + Jupiter | DEX filters below + entry setup (≥ 10 buys/5m, buys ≥ 1.3× sells, 5m +2%…+15%, chart score ≥ 65, RSI ≤ 75, ≥ 8% room to resistance) |
+| `DEX_SCALPING` | established pairs (≥ 60 min old, ≥ $25k liquidity) | DexScreener + candles | a 5–25% pullback from the recent high that is bouncing (bullish bounce candle, chart score ≥ 65, RSI ≤ 75), 5m change > 0, renewed buy pressure, 5m volume ≥ 1.2× the hourly pace, reward/risk ≥ 0.8 (room to resistance capped at TP ÷ stop) |
 
-Paper results for SNIPE are an upper bound: prices are checked every 10 s, and in a real fast dump a
-stop can fill far below its level; MEV and priority fees are not simulated.
+DEX filters (PumpSwap and scalping): liquidity ≥ $10k, pair ≥ 3 min, ≥ 50 txns/h, ≥ $5k volume/h,
+sellers ≥ 20%, volume ≤ 10× liquidity, average trade ≤ $2,500, ≥ 50 holders, top-10 ≤ 40%, largest ≤ 15%,
+plus the exit checks (no freeze authority, sell tax, restrictive Token-2022 or honeypot flow). Missing data
+(no holder list, no candles, no quote) is always a rejection, never a pass.
+
+**Sizing, exits, breakers (SNIPE):** 1% of equity (max $10), ≤ 2 open, ≤ 5% exposure; take-profit +15%,
+stop -10%, trailing from +8% (4% distance), max hold 20 min. `DEX_SCALPING` uses the position-management
+exits instead (TP +20%, stop -10%, trailing 8%/4%, 30 min). Halt after 3 losses in a row or -5% in a day.
+
+**Trailing stop:** follows the highest *executable* price (a Jupiter sell quote for the position size,
+minus paper slippage and the network fee), not the mid price. The distance widens to 2× the recent
+per-check move (`trailing_volatility_mult`), never more than double the configured distance, and the
+stop never moves down. It fires 0.5% early (`trailing_exec_buffer_pct`) because the sell lands a few
+seconds later. If the pool's liquidity falls 40% below the entry level (`liquidity_drop_exit_pct`) the
+position exits at once (`LIQUIDITY_DROP`). Peak and stop are stored on the position and survive restarts.
+
+**Re-entry** (`app/engine/reentry.py`) decides from how the last trade on the token ended:
+
+| Last exit | Rule |
+|---|---|
+| take-profit / trailing in profit | wait 5 min, then need a 5–30% pullback from the exit peak, then a bounce (bullish candle, score ≥ 65, 5m change > 0, buys ≥ 10 and ≥ 1.3× sells) |
+| stop-loss / any loss | wait 30 min, and the chart score must be 10 higher than normal |
+| manual, emergency, liquidity drop | never re-entered automatically |
+| any | blocked if liquidity < 70% of the last entry's, the score dropped > 10, or 2 re-entries were already made in 6 h |
+
+Early-launch tokens are traded once on the curve; after graduation they can come back through the DEX
+profiles.
+
+**Settings update:** on the first start of this version, the values above are written once over the
+saved settings (`PAPER_TEST_PRESET` in `app/schemas/config.py`). Mode stays PAPER. Later changes made
+in the dashboard are kept.
+
+**Assumptions and limits:** the Pump.fun fee used for the round-trip check is assumed to be 1.25%
+(`early_curve_fee_bps`); the creator-fee part is not documented. Trade flow on a launch is reconstructed
+from the last 30 curve transactions over RPC (PumpPortal's trade stream is metered and needs a funded key),
+so a busy public RPC may throttle it; bundle and creator checks need the sample to reach the creation slot,
+and the holder check sees only the 20 largest accounts. Paper results are an upper bound: prices are
+checked every 10 s, and in a real fast dump a stop can fill far below its level; MEV, priority fees and
+landing delays are not simulated.
 
 ## Demo runs
 

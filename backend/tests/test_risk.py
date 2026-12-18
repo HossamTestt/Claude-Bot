@@ -8,7 +8,9 @@ from app.schemas.agents import SecurityReport, Verdict
 from app.schemas.config import TradingConfig
 from tests.conftest import GOOD, make_candidate
 
-CFG = TradingConfig()
+# pinned (pre paper-preset defaults) so the sizing / exit arithmetic in these tests stays readable
+CFG = TradingConfig(max_position_pct=2.0, max_position_usd=250, stop_loss_pct=6, take_profit_pct=25, trailing_activation_pct=12,
+                    trailing_distance_pct=6, max_hold_minutes=240, min_confidence=0.6, watchlist_score=70)
 SEC = SecurityReport(mint=GOOD, verdict=Verdict.PASS, top10_holder_pct=15, holder_count=3000)
 
 

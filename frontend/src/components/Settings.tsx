@@ -31,27 +31,55 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
     { key: "trailing_distance_pct", label: "Trailing distance %", step: 0.5 },
     { key: "max_hold_minutes", label: "Max hold (min)" },
   ] },
-  { title: "Scalping (dip re-entry)", fields: [
+  { title: "Scalping & re-entry (pullback, cooldown, limits)", fields: [
     { key: "scalp_pullback_pct", label: "Min dip pullback %", step: 1 },
     { key: "scalp_min_buys_m5", label: "Min 5m buys on bounce" },
     { key: "scalp_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
     { key: "scalp_max_reentries", label: "Max re-entries / token" },
     { key: "scalp_reentry_cooldown_minutes", label: "Re-entry cooldown (min)", step: 0.5 },
   ] },
-  { title: "Snipe · snatch & run", fields: [
+  { title: "Snipe · sizing, exits & breakers (all profiles)", fields: [
     { key: "snipe_position_pct", label: "Position % equity", step: 0.5 },
     { key: "snipe_max_position_usd", label: "Max position $" },
     { key: "snipe_max_open_positions", label: "Max open positions" },
     { key: "snipe_max_exposure_pct", label: "Max exposure %", step: 1 },
-    { key: "snipe_take_profit_pct", label: "Take-profit %", step: 0.5 },
+    { key: "snipe_take_profit_pct", label: "Take-profit %", step: 0.5, hint: "DEX_SCALPING uses Position sizing & exits" },
     { key: "snipe_stop_loss_pct", label: "Stop-loss %", step: 0.5 },
     { key: "snipe_trailing_activation_pct", label: "Trailing activation %", step: 0.5 },
     { key: "snipe_trailing_distance_pct", label: "Trailing distance %", step: 0.5 },
     { key: "snipe_max_hold_minutes", label: "Max hold (min)", step: 1 },
+    { key: "trailing_exec_buffer_pct", label: "Trail fires early by %", step: 0.1 },
+    { key: "trailing_volatility_mult", label: "Trail ≥ N × move per check", step: 0.5 },
+    { key: "liquidity_drop_exit_pct", label: "Exit if liquidity drops %", step: 5 },
     { key: "snipe_max_consecutive_losses", label: "Halt after N losses in a row" },
     { key: "snipe_max_daily_drawdown_pct", label: "Halt at daily drawdown %", step: 0.5 },
   ] },
-  { title: "Snipe · real token checks", fields: [
+  { title: "Pump.fun early launch (on-chain)", fields: [
+    { key: "early_observation_seconds", label: "Watch before buying (s)" },
+    { key: "early_max_age_minutes", label: "Max launch age (min)" },
+    { key: "early_min_progress_pct", label: "Min curve progress %", step: 1 },
+    { key: "early_max_progress_pct", label: "Max curve progress %", step: 1 },
+    { key: "early_min_real_sol", label: "Min real SOL in curve", step: 0.5 },
+    { key: "early_max_roundtrip_cost_pct", label: "Max buy+sell cost %", step: 0.5 },
+    { key: "early_curve_fee_bps", label: "Assumed curve fee (bps)" },
+    { key: "early_min_txns", label: "Min trades" },
+    { key: "early_min_buys", label: "Min buys" },
+    { key: "early_min_sells", label: "Min sells" },
+    { key: "early_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
+    { key: "early_min_unique_buyers", label: "Min unique buyers" },
+    { key: "early_max_creator_hold_pct", label: "Max creator holding %", step: 1 },
+    { key: "early_max_top10_pct", label: "Max top-10 wallets %", step: 1 },
+    { key: "early_max_single_holder_pct", label: "Max single wallet %", step: 1 },
+    { key: "early_max_bundle_buys", label: "Max bundled buys" },
+    { key: "early_max_top_buyer_volume_pct", label: "Max one buyer's volume %", step: 1 },
+    { key: "early_max_round_trip_wallet_pct", label: "Max buy-and-sell wallets %", step: 1 },
+    { key: "early_min_momentum_pct", label: "Min price change in window %", step: 0.5 },
+    { key: "early_max_momentum_pct", label: "Max price change in window %", step: 1 },
+    { key: "early_max_new_per_scan", label: "Launches checked / scan" },
+    { key: "early_tx_sample", label: "Transactions read / check" },
+  ] },
+  { title: "PumpSwap & DEX filters", fields: [
+    { key: "pumpswap_max_pair_age_hours", label: "PumpSwap profile: max pool age (h)", step: 1 },
     { key: "snipe_min_liquidity_usd", label: "Min liquidity $" },
     { key: "snipe_min_age_minutes", label: "Min pair age (min)" },
     { key: "snipe_min_txns_h1", label: "Min txns / 1h" },
@@ -63,19 +91,30 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
     { key: "snipe_max_top10_holder_pct", label: "Max top-10 holders %" },
     { key: "snipe_max_single_holder_pct", label: "Max single holder %" },
   ] },
-  { title: "Snipe · entry & re-entry", fields: [
+  { title: "PumpSwap entry", fields: [
     { key: "snipe_min_buys_m5", label: "Min 5m buys" },
     { key: "snipe_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
-    { key: "snipe_min_m5_change_pct", label: "Min 5m change % (momentum)", step: 0.5 },
-    { key: "snipe_max_m5_change_pct", label: "Max 5m change % (skip tops)", step: 1 },
+    { key: "snipe_min_m5_change_pct", label: "Min 5m momentum %", step: 0.5 },
+    { key: "snipe_max_m5_change_pct", label: "Max 5m rise % (skip tops)", step: 1 },
     { key: "snipe_min_ta_score", label: "Min chart score", hint: "0–100" },
     { key: "snipe_max_rsi", label: "Max RSI" },
     { key: "snipe_min_room_to_resistance_pct", label: "Min room to resistance %", step: 0.5 },
+  ] },
+  { title: "DEX scalping (established pairs)", fields: [
+    { key: "scalp_dex_min_pair_age_minutes", label: "Min pair age (min)" },
+    { key: "scalp_dex_min_liquidity_usd", label: "Min liquidity $" },
+    { key: "scalp_dex_max_pullback_pct", label: "Max pullback % (else breakdown)", step: 1 },
+    { key: "scalp_dex_min_volume_ratio", label: "Min 5m volume vs hourly pace", step: 0.1 },
+    { key: "scalp_dex_min_reward_risk", label: "Min reward/risk", step: 0.1 },
+  ] },
+  { title: "Re-entry engine", fields: [
     { key: "snipe_recheck_minutes", label: "Re-check token every (min)", step: 0.5 },
-    { key: "snipe_cooldown_minutes", label: "Wait after a win (min)", step: 1 },
     { key: "snipe_loss_cooldown_minutes", label: "Wait after a loss (min)", step: 1 },
-    { key: "snipe_max_trades_per_token", label: "Max trades per token" },
-    { key: "snipe_token_window_hours", label: "…within (hours)", step: 0.5 },
+    { key: "snipe_token_window_hours", label: "Re-entry window (h)", step: 0.5 },
+    { key: "reentry_max_pullback_pct", label: "Max dip % (else deteriorated)", step: 1 },
+    { key: "reentry_min_liquidity_ratio", label: "Min liquidity vs last entry", step: 0.05 },
+    { key: "reentry_stop_loss_extra_ta", label: "Extra chart score after a stop-loss", step: 1 },
+    { key: "reentry_max_score_drop", label: "Max score drop vs last entry", step: 1 },
   ] },
   { title: "Risk limits", fields: [
     { key: "max_open_positions", label: "Max open positions" },
@@ -105,6 +144,12 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
 ];
 
 const PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS";
+
+const PROFILES: [string, string][] = [
+  ["PUMP_FUN_EARLY_LAUNCH", "Pump.fun early launch"],
+  ["PUMPSWAP_DEX", "PumpSwap (graduated)"],
+  ["DEX_SCALPING", "DEX scalping"],
+];
 
 export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () => void }) {
   const [cfg, setCfg] = useState<Cfg | null>(null);
@@ -244,10 +289,34 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             ))}
             <span className="text-[10px] text-slate-500">
               {cfg.strategy === "SNIPE"
-                ? "Real tokens only (real buyers AND sellers, real holders, no wash volume, exit possible). Enters on buy pressure + a chart setup (trend or support bounce, RSI not overbought, room to resistance), takes a quick profit, and may re-enter on a new setup."
+                ? "Three independent profiles, each with its own filters: Pump.fun launches (on-chain, watched before buying), graduated PumpSwap pools, and pullback scalps on established DEX pairs. Real tokens only; quick exits; disciplined re-entry."
                 : "Full security filter + score threshold before any entry."}
             </span>
           </div>
+
+          {cfg.strategy === "SNIPE" && (
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              <span className="text-[10px] tracking-wider text-slate-500 uppercase">Profiles</span>
+              {PROFILES.map(([pk, plabel]) => {
+                const on = ((cfg.snipe_profiles as string[] | undefined) ?? []).includes(pk);
+                return (
+                  <label key={pk} className="flex items-center gap-1.5 text-slate-300">
+                    <input type="checkbox" checked={on} disabled={busy} onChange={async () => {
+                      const cur = (cfg.snipe_profiles as string[] | undefined) ?? [];
+                      const next = on ? cur.filter((x) => x !== pk) : [...cur, pk];
+                      setBusy(true);
+                      try {
+                        const r = await api<{ trading: Cfg }>("config", { method: "PATCH", body: { values: { snipe_profiles: next } } });
+                        setCfg(r.trading);
+                        setMsg({ ok: true, text: `${plabel} ${on ? "off" : "on"}` });
+                        onChanged();
+                      } catch (e) { setMsg({ ok: false, text: `Error: ${(e as Error).message}` }); } finally { setBusy(false); }
+                    }} /> {plabel}
+                  </label>
+                );
+              })}
+            </div>
+          )}
 
           <details className="rounded border border-red-500/30 bg-red-500/5 p-2 text-[11px]">
             <summary className="cursor-pointer font-semibold text-red-200">Live trading authorization</summary>

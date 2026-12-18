@@ -105,7 +105,7 @@ async def test_trade_alerts_are_sent(tg, supervisor, market):
     await supervisor.svc.config.update_trading({"strategy": "SNIPE"}, "test")
     tok = market.add(risky(GOOD, "RISKY"))
     await supervisor.scan_cycle()
-    tok.price *= 1.12
+    tok.price *= 1.2
     await supervisor.monitor_cycle()
     for _ in range(50):
         if len(fake.texts(OWNER)) >= 2:

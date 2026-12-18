@@ -10,7 +10,7 @@ from typing import Any
 
 from app.agents.base import BaseAgent
 from app.schemas.agents import AnalysisReport, Candidate, RiskDecision, RiskDecisionStatus, SecurityReport, Tier, Verdict
-from app.schemas.config import Strategy, TradingConfig, strategy_params
+from app.schemas.config import SnipeProfile, Strategy, TradingConfig, strategy_params
 
 
 @dataclass
@@ -32,7 +32,7 @@ class PortfolioState:
         return max(0.0, (self.day_start_equity_usd - self.equity_usd) / self.day_start_equity_usd * 100)
 
 
-def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
+def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig, min_liquidity_usd: float | None = None) -> list[str]:
     """SNIPE refuses only tokens it may not be able to sell. Everything else (score, holders, LP, age,
     mint authority) is accepted on purpose: the plan is to be out within minutes."""
     f = sec.verified_facts or {}
@@ -50,21 +50,23 @@ def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig
         out.append("RugCheck flags token as rugged")
     if m.buys_h1 is not None and m.sells_h1 is not None and m.buys_h1 >= 20 and m.sells_h1 < cfg.filters.min_h1_sells_if_buys:
         out.append(f"honeypot-like flow: {m.buys_h1} buys vs {m.sells_h1} sells in 1h (nobody is selling)")
-    if m.liquidity_usd is None or m.liquidity_usd < cfg.snipe_min_liquidity_usd:
-        out.append(f"liquidity ${m.liquidity_usd or 0:,.0f} < ${cfg.snipe_min_liquidity_usd:,.0f} (exit would move the price too much)")
+    min_liq = cfg.snipe_min_liquidity_usd if min_liquidity_usd is None else min_liquidity_usd
+    if m.liquidity_usd is None or m.liquidity_usd < min_liq:
+        out.append(f"liquidity ${m.liquidity_usd or 0:,.0f} < ${min_liq:,.0f} (exit would move the price too much)")
     return out
 
 
-def snipe_realness_issues(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
+def snipe_realness_issues(cand: Candidate, sec: SecurityReport, cfg: TradingConfig, min_age_minutes: float | None = None) -> list[str]:
     """Is this a real token with real two-sided trading (not a fresh rug, not wash-traded volume)?"""
     f = sec.verified_facts or {}
     m = cand.market
     out: list[str] = []
     age = cand.age_minutes
+    min_age = cfg.snipe_min_age_minutes if min_age_minutes is None else min_age_minutes
     if age is None:
         out.append("pair age unknown")
-    elif age < cfg.snipe_min_age_minutes:
-        out.append(f"pair only {age:.0f} min old (< {cfg.snipe_min_age_minutes:.0f})")
+    elif age < min_age:
+        out.append(f"pair only {age:.0f} min old (< {min_age:.0f})")
     if cfg.snipe_reject_mint_authority and f.get("mint_authority"):
         out.append("mint authority active (supply can be inflated)")
     buys, sells, vol = m.buys_h1, m.sells_h1, m.volume_h1
@@ -143,17 +145,81 @@ def snipe_entry_signal(cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] |
     return True, f"MOMENTUM: {flow}; {tech}"
 
 
-def snipe_reentry_block(history: list[tuple[datetime, float]], cfg: TradingConfig, now: datetime) -> str | None:
-    """history = (closed_at, realized_pnl) of this token's SNIPE trades in the window, newest first."""
-    if len(history) >= cfg.snipe_max_trades_per_token:
-        return f"already {len(history)} trades on this token in {cfg.snipe_token_window_hours:g}h (max {cfg.snipe_max_trades_per_token})"
-    if history:
-        closed_at, pnl = history[0]
-        mins = (now - closed_at).total_seconds() / 60
-        wait = cfg.snipe_loss_cooldown_minutes if pnl <= 0 else cfg.snipe_cooldown_minutes
-        if mins < wait:
-            return f"last trade {'lost' if pnl <= 0 else 'won'} {mins:.0f} min ago, cooldown {wait:g} min"
-    return None
+def scalp_entry_signal(cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] | None) -> tuple[bool, str]:
+    """DEX_SCALPING: healthy pullback from a recent high, then a confirmed bounce with new buying, volume confirmation,
+    room to resistance and a favourable reward/risk. Never buys an extended candle."""
+    m = cand.market
+    buys, sells, chg = m.buys_m5, m.sells_m5, m.price_change_m5
+    if buys is None or sells is None or chg is None:
+        return False, "5-minute buys/sells/price change unavailable"
+    if not ta or ta.get("signal") == "INSUFFICIENT_DATA":
+        return False, "no chart history yet (needs ≥ 5 one-minute candles)"
+    pull = ta.get("pullback_from_high_pct")
+    if pull is None or pull < cfg.scalp_pullback_pct:
+        return False, f"pullback {pull if pull is not None else 'n/a'}% from the recent high (< {cfg.scalp_pullback_pct:g}%): no dip to buy"
+    if pull > cfg.scalp_dex_max_pullback_pct:
+        return False, f"{pull:.0f}% below the recent high (> {cfg.scalp_dex_max_pullback_pct:g}%): breakdown, not a pullback"
+    signal, score, rsi_v = ta.get("signal"), float(ta.get("bounce_score") or 0), ta.get("rsi_14")
+    tech = f"TA {signal} {score:.0f}/100, RSI {rsi_v if rsi_v is not None else 'n/a'}"
+    if signal not in ("BULLISH_BOUNCE", "UPTREND"):
+        return False, f"{tech}: bounce not confirmed"
+    if score < cfg.snipe_min_ta_score:
+        return False, f"{tech}: score < {cfg.snipe_min_ta_score:g}"
+    if rsi_v is not None and rsi_v > cfg.snipe_max_rsi:
+        return False, f"{tech}: RSI > {cfg.snipe_max_rsi:g}"
+    if chg <= 0:
+        return False, f"{tech}: 5m price {chg:+.1f}% not turning up"
+    if chg > cfg.snipe_max_m5_change_pct:
+        return False, f"5m change {chg:+.1f}% > {cfg.snipe_max_m5_change_pct:g}% (extended, no chasing)"
+    if buys < cfg.scalp_min_buys_m5 or buys < cfg.scalp_min_buy_ratio * max(sells, 1):
+        return False, f"buy pressure {buys}/{sells} below {cfg.scalp_min_buys_m5} buys / {cfg.scalp_min_buy_ratio:g}x"
+    if m.volume_m5 is None or not m.volume_h1:
+        return False, "volume data unavailable"
+    vr = m.volume_m5 / (m.volume_h1 / 12)
+    if vr < cfg.scalp_dex_min_volume_ratio:
+        return False, f"5m volume {vr:.1f}x the hourly pace (< {cfg.scalp_dex_min_volume_ratio:g}x): no volume confirmation"
+    room = ta.get("dist_to_resistance_pct")
+    if room is not None and room < cfg.snipe_min_room_to_resistance_pct:
+        return False, f"{tech}: resistance only {room:.1f}% away (< {cfg.snipe_min_room_to_resistance_pct:g}%)"
+    reward = min(room, cfg.take_profit_pct) if room is not None else cfg.take_profit_pct
+    rr = reward / cfg.stop_loss_pct
+    if rr < cfg.scalp_dex_min_reward_risk:
+        return False, f"reward/risk {rr:.2f} (< {cfg.scalp_dex_min_reward_risk:g})"
+    return True, f"PULLBACK-BOUNCE: -{pull:.1f}% from high, {buys}/{sells} buys/sells, volume {vr:.1f}x, R/R {rr:.1f}; {tech}"
+
+
+def classify_dex_profile(cand: Candidate, cfg: TradingConfig) -> tuple[SnipeProfile | None, str]:
+    """Which SNIPE profile owns a DEX-listed candidate (bonding-curve tokens belong to PUMP_FUN_EARLY_LAUNCH)."""
+    dex = (cand.market.dex_id or "").lower()
+    age = cand.age_minutes
+    enabled = set(cfg.snipe_profiles)
+    if dex == "pumpfun":
+        return None, "still on the Pump.fun bonding curve (handled by PUMP_FUN_EARLY_LAUNCH)"
+    graduated = dex in {d.lower() for d in cfg.pumpswap_dex_ids} or cand.discovery_source == "pumpportal_migrate"
+    if graduated and age is not None and age <= cfg.pumpswap_max_pair_age_hours * 60:
+        if SnipeProfile.PUMPSWAP_DEX in enabled:
+            return SnipeProfile.PUMPSWAP_DEX, "graduated PumpSwap pool"
+        return None, "PUMPSWAP_DEX profile disabled"
+    if age is not None and age >= cfg.scalp_dex_min_pair_age_minutes:
+        if SnipeProfile.DEX_SCALPING in enabled:
+            return SnipeProfile.DEX_SCALPING, "established DEX pair"
+        return None, "DEX_SCALPING profile disabled"
+    return None, (f"pair {age:.0f} min old: too young for DEX_SCALPING (≥ {cfg.scalp_dex_min_pair_age_minutes:g} min)"
+                  if age is not None else "pair age unknown")
+
+
+def dex_profile_filters(profile: SnipeProfile, cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
+    """Profile-specific 'can I exit + is it real' filters (PUMPSWAP_DEX and DEX_SCALPING differ)."""
+    if profile == SnipeProfile.DEX_SCALPING:
+        return (snipe_exit_blockers(cand, sec, cfg, min_liquidity_usd=max(cfg.snipe_min_liquidity_usd, cfg.scalp_dex_min_liquidity_usd))
+                + snipe_realness_issues(cand, sec, cfg, min_age_minutes=cfg.scalp_dex_min_pair_age_minutes))
+    return snipe_exit_blockers(cand, sec, cfg) + snipe_realness_issues(cand, sec, cfg)
+
+
+def dex_profile_signal(profile: SnipeProfile, cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] | None) -> tuple[bool, str]:
+    if profile == SnipeProfile.DEX_SCALPING:
+        return scalp_entry_signal(cand, cfg, ta)
+    return snipe_entry_signal(cand, cfg, ta)
 
 
 @dataclass
@@ -167,6 +233,8 @@ class PositionView:
     trailing_stop_price: float | None
     opened_at: datetime
     strategy: str = Strategy.STANDARD.value
+    profile: str | None = None
+    entry_liquidity_usd: float | None = None
 
 
 @dataclass
@@ -214,7 +282,7 @@ class RiskManager(BaseAgent):
     # ---------------- entry approval ----------------
     def approve_entry(self, cand: Candidate, sec: SecurityReport, ana: AnalysisReport, pf: PortfolioState,
                       cfg: TradingConfig, *, price_impact_pct: float | None = None, now: datetime | None = None,
-                      ta: dict[str, Any] | None = None) -> RiskDecision:
+                      profile: SnipeProfile | str | None = None, entry_issues: list[str] | None = None) -> RiskDecision:
         now = now or datetime.now(UTC)
         reasons: list[str] = []
         checks: dict[str, object] = {}
@@ -228,15 +296,16 @@ class RiskManager(BaseAgent):
         breaker = self.check_circuit_breakers(pf, cfg)
         check("circuit_breakers", breaker is None, breaker or "")
         snipe = cfg.strategy == Strategy.SNIPE
-        sp = strategy_params(cfg)
+        sp = strategy_params(cfg, profile=profile if snipe else None)
         checks["strategy"] = str(cfg.strategy)
         if snipe:
-            blockers = snipe_exit_blockers(cand, sec, cfg)
-            check("exit_possible", not blockers, "Cannot safely exit: " + "; ".join(blockers))
-            fake = snipe_realness_issues(cand, sec, cfg)
-            check("real_token", not fake, "Not a real-trading token: " + "; ".join(fake))
-            sig_ok, sig_msg = snipe_entry_signal(cand, cfg, ta)
-            check("entry_signal", sig_ok, f"No entry setup: {sig_msg}")
+            # profile rules (filters, entry signal, re-entry engine) are computed by the profile functions in this module
+            # and engine/launch.py; Risk refuses when they were not run or reported any issue
+            checks["profile"] = str(profile) if profile else None
+            check("profile_known", profile is not None and str(profile) in {p.value for p in cfg.snipe_profiles},
+                  f"Profile {profile} not enabled")
+            check("profile_rules", entry_issues is not None and not entry_issues,
+                  "Profile rules: " + ("not evaluated" if entry_issues is None else "; ".join(entry_issues[:4])))
         else:
             check("security_pass", sec.verdict == Verdict.PASS, f"Security verdict {sec.verdict.value} (only PASS is tradeable)")
             check("score", ana.score >= cfg.min_score and ana.tier in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY),
@@ -288,24 +357,38 @@ class RiskManager(BaseAgent):
             stop_loss_price=price * (1 - sp["stop_loss_pct"] / 100) if price else None,
             take_profit_price=price * (1 + sp["take_profit_pct"] / 100) if price else None,
             strategy=str(cfg.strategy),
+            profile=str(profile) if snipe and profile else None,
         )
 
     # ---------------- exits ----------------
     @staticmethod
-    def evaluate_position(p: PositionView, price: float, cfg: TradingConfig, now: datetime | None = None) -> PositionUpdate:
-        """Update trailing state and decide whether to exit. Order: stop → trailing → TP → max hold."""
+    def evaluate_position(p: PositionView, price: float, cfg: TradingConfig, now: datetime | None = None, *,
+                          liquidity_usd: float | None = None, volatility_pct: float | None = None) -> PositionUpdate:
+        """Update trailing state and decide whether to exit.
+
+        `price` should be the EXECUTABLE price (what selling the position returns now, after route impact and fees);
+        the peak (high_water) and the trailing stop are persisted on the position, so they survive restarts.
+        The trail only ever moves up. It widens with recent volatility (up to 2x the configured distance) and,
+        for SNIPE positions, fires `trailing_exec_buffer_pct` early to absorb the delay between check and sell.
+        Order: stop-loss → liquidity collapse → trailing stop → take-profit → max hold."""
         now = now or datetime.now(UTC)
-        sp = strategy_params(cfg, p.strategy)
+        sp = strategy_params(cfg, p.strategy, p.profile)
         hw = max(p.high_water, price)
         trailing_active = p.trailing_active or price >= p.entry_price * (1 + sp["trailing_activation_pct"] / 100)
         trail_px = p.trailing_stop_price
         if trailing_active:
-            candidate = hw * (1 - sp["trailing_distance_pct"] / 100)
-            trail_px = max(trail_px or 0.0, candidate)
+            dist = sp["trailing_distance_pct"]
+            if volatility_pct:
+                dist = min(dist * 2, max(dist, cfg.trailing_volatility_mult * volatility_pct))
+            trail_px = max(trail_px or 0.0, hw * (1 - dist / 100))
         upd = PositionUpdate(high_water=hw, trailing_active=trailing_active, trailing_stop_price=trail_px)
+        drop = sp["liquidity_drop_exit_pct"]
         if price <= p.stop_loss_price:
             upd.exit_reason = "STOP_LOSS"
-        elif trailing_active and trail_px is not None and price <= trail_px:
+        elif (drop and p.entry_liquidity_usd and liquidity_usd is not None
+              and liquidity_usd < p.entry_liquidity_usd * (1 - drop / 100)):
+            upd.exit_reason = "LIQUIDITY_DROP"
+        elif trailing_active and trail_px is not None and price <= trail_px * (1 + sp["trailing_exec_buffer_pct"] / 100):
             upd.exit_reason = "TRAILING_STOP"
         elif p.take_profit_price is not None and price >= p.take_profit_price:
             upd.exit_reason = "TAKE_PROFIT"

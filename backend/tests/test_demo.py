@@ -27,7 +27,7 @@ async def test_demo_trades_on_fresh_balance_then_closes_at_end(supervisor, marke
     assert summary["entries"] == 1
     async with db.session() as s:
         pos = (await s.execute(select(Position))).scalars().one()
-        assert pos.cost_usd == pytest.approx(6.0)  # 2% of the $300 demo balance, not the old $10k account
+        assert pos.cost_usd == pytest.approx(3.0)  # 1% of the $300 demo balance, not the old $10k account
         accs = list((await s.execute(select(PaperAccount).where(PaperAccount.active.is_(True)))).scalars())
         assert len(accs) == 1 and accs[0].starting_balance_usd == 300
 

@@ -24,16 +24,16 @@ async def test_full_paper_lifecycle_entry_stop_loss_exit(supervisor, market, db)
     async with db.session() as s:
         pos = (await s.execute(select(Position))).scalars().one()
         assert pos.status == "OPEN" and pos.mode == "PAPER"
-        assert pos.cost_usd == pytest.approx(200.0)  # 2% of 10k starting equity
+        assert pos.cost_usd == pytest.approx(10.0)  # 1% of 10k = $100, capped at max_position_usd $10
         acc = (await s.execute(select(PaperAccount))).scalars().one()
-        assert acc.cash_usd == pytest.approx(10_000 - 200 - pos.entry_fees_usd)
+        assert acc.cash_usd == pytest.approx(10_000 - 10 - pos.entry_fees_usd)
         tx = (await s.execute(select(Transaction))).scalars().one()
         assert tx.status == "SIMULATED" and tx.signature.startswith("paper-")  # never broadcast
         bad_opp = (await s.execute(select(Opportunity).join(Token).where(Token.mint == BAD))).scalars().one()
         assert bad_opp.state == "FILTER_REJECTED"
 
     # sudden price decline → stop loss
-    good.price = 0.0009
+    good.price = 0.00085  # -15% < 10% stop
     res = await supervisor.monitor_cycle()
     assert res["exits"] == 1
     async with db.session() as s:
@@ -162,7 +162,8 @@ async def test_kill_switch_closes_all_and_blocks_new_entries(supervisor, market,
 @pytest.mark.asyncio
 async def test_daily_loss_limit_halts_trading(supervisor, market, db):
     t = market.add(FakeToken(GOOD, "GOOD"))
-    await supervisor.svc.config.update_trading({"max_daily_drawdown_pct": 0.5, "stop_loss_pct": 50}, "test")
+    await supervisor.svc.config.update_trading({"max_daily_drawdown_pct": 0.5, "stop_loss_pct": 50, "max_position_pct": 2,
+                                                "max_position_usd": 250}, "test")
     await supervisor.scan_cycle()
     t.price = 0.0006  # -40% on a 2% position ≈ -0.8% equity
     await supervisor.monitor_cycle()

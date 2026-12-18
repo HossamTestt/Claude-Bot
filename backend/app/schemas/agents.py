@@ -111,6 +111,7 @@ class RiskDecision(BaseModel):
     stop_loss_price: float | None = None
     take_profit_price: float | None = None
     strategy: str = "STANDARD"
+    profile: str | None = None
 
 
 class ExitSignal(BaseModel):

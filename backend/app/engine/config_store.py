@@ -6,7 +6,7 @@ from typing import Any
 
 from app.db.models import ConfigEntry
 from app.db.session import Database
-from app.schemas.config import TradingConfig, TradingMode
+from app.schemas.config import PAPER_TEST_PRESET, PAPER_TEST_PRESET_ID, TradingConfig, TradingMode
 
 TRADING_KEY = "trading"
 RUNTIME_KEY = "runtime"
@@ -22,6 +22,16 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _known_fields(values: dict[str, Any]) -> dict[str, Any]:
+    """Drop settings that no longer exist (e.g. after an upgrade): one stale key must not reset the whole config."""
+    out = {k: v for k, v in values.items() if k in TradingConfig.model_fields}
+    for key in ("filters", "weights"):
+        if isinstance(out.get(key), dict):
+            sub = TradingConfig.model_fields[key].annotation.model_fields  # type: ignore[union-attr]
+            out[key] = {k: v for k, v in out[key].items() if k in sub}
+    return out
+
+
 class ConfigStore:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -34,7 +44,7 @@ class ConfigStore:
             r = await s.get(ConfigEntry, RUNTIME_KEY)
             if t is not None:
                 # merge stored values over current defaults (tolerates new fields after upgrades)
-                merged = deep_merge(TradingConfig().model_dump(mode="json"), t.value)
+                merged = _known_fields(deep_merge(TradingConfig().model_dump(mode="json"), t.value))
                 try:
                     self.trading = TradingConfig.model_validate(merged)
                 except Exception:
@@ -45,6 +55,16 @@ class ConfigStore:
                 self.runtime.update(r.value)
             else:
                 s.add(ConfigEntry(key=RUNTIME_KEY, value=self.runtime, updated_by="system"))
+            if self.runtime.get("preset_applied") != PAPER_TEST_PRESET_ID:
+                # one-time: move an existing installation onto the agreed paper-test values (never enables LIVE)
+                self.trading = TradingConfig.model_validate(deep_merge(self.trading.model_dump(mode="json"), PAPER_TEST_PRESET))
+                self.runtime["preset_applied"] = PAPER_TEST_PRESET_ID
+                trow = t or await s.get(ConfigEntry, TRADING_KEY)
+                if trow is not None:
+                    trow.value, trow.updated_by = self.trading.model_dump(mode="json"), f"preset:{PAPER_TEST_PRESET_ID}"
+                rrow = r or await s.get(ConfigEntry, RUNTIME_KEY)
+                if rrow is not None:
+                    rrow.value = dict(self.runtime)
 
     async def update_trading(self, patch: dict[str, Any], by: str, allow_live: bool = False) -> TradingConfig:
         if not allow_live and patch.get("mode") == TradingMode.LIVE.value:

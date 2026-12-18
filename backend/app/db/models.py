@@ -219,6 +219,8 @@ class Position(Base, TimestampMixin):
     realized_pnl_usd: Mapped[float | None] = mapped_column(Float)
     exit_reason: Mapped[str | None] = mapped_column(String(32))
     strategy: Mapped[str] = mapped_column(String(16), default="STANDARD", server_default="STANDARD")
+    profile: Mapped[str | None] = mapped_column(String(32))  # SNIPE profile the position was opened under
+    entry_liquidity_usd: Mapped[float | None] = mapped_column(Float)  # for liquidity-collapse exits and re-entry checks
     token: Mapped[Token] = relationship(lazy="joined")
 
 

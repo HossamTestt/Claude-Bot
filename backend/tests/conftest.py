@@ -22,6 +22,7 @@ os.environ.setdefault("API_KEY", "test-key-" + "x" * 40)
 from app.config import Settings  # noqa: E402
 from app.db.models import Base  # noqa: E402
 from app.db.session import Database  # noqa: E402
+from app.integrations.http import RateLimiter  # noqa: E402
 from app.integrations.jupiter import SOL_MINT  # noqa: E402
 from app.schemas.agents import Candidate, MarketData  # noqa: E402
 
@@ -55,6 +56,8 @@ class FakeToken:
     lp_locked: float = 100
     rugged: bool = False
     closes: list[float] | None = None  # 1-minute closes served as GeckoTerminal OHLCV (None → no chart)
+    dex_id: str = "raydium"
+    listed: bool = True  # appears in DexScreener's latest/boosted lists (launch tokens don't)
 
 
 def uptrend_closes(price: float, n: int = 40, step: float = 0.004) -> list[float]:
@@ -68,6 +71,65 @@ def uptrend_closes(price: float, n: int = 40, step: float = 0.004) -> list[float
     return [x * scale for x in out]
 
 
+def pullback_bounce_closes(price: float, drop_pct: float = 0.15, rise: int = 30, drop: int = 8, bounce: int = 4) -> list[float]:
+    """Rally, a ~13% pullback from the high, then green candles: a healthy dip that is bouncing (ends at `price`)."""
+    xs = [1.0]
+    for i in range(rise):
+        xs.append(xs[-1] * (1.006 if i % 3 else 0.997))
+    for _ in range(drop):
+        xs.append(xs[-1] * (1 - drop_pct) ** (1 / drop))
+    for _ in range(bounce):
+        xs.append(xs[-1] * 1.006)
+    k = price / xs[-1]
+    return [x * k for x in xs]
+
+
+@dataclass
+class FakeLaunch:
+    """A Pump.fun bonding curve served through fake Solana RPC (account data, curve transactions, largest holders)."""
+    mint: str
+    creator: str
+    sol_bought: float = 12.0  # net SOL that went into the curve so far (sets reserves → price, progress)
+    trades: list[tuple[str, float, int]] = field(default_factory=list)  # (trader, curve SOL delta, slot), oldest first
+    holders: list[tuple[str, float]] = field(default_factory=list)  # (owner, % of supply), curve account added automatically
+    complete: bool = False
+
+    @property
+    def curve(self) -> str:
+        from app.integrations.pumpfun import bonding_curve_address
+        return bonding_curve_address(self.mint)
+
+    def reserves(self) -> tuple[int, int, int, int]:
+        vs0, vt0 = 30_000_000_000, 1_073_000_000_000_000
+        vs = vs0 + int(self.sol_bought * 1e9)
+        vt = vt0 * vs0 // vs
+        rt = 793_100_000_000_000 - (vt0 - vt)
+        return vt, vs, rt, int(self.sol_bought * 1e9)
+
+    def price_usd(self, sol_usd: float) -> float:
+        vt, vs, _, _ = self.reserves()
+        return (vs / 1e9) / (vt / 1e6) * sol_usd
+
+    def account_data(self) -> str:
+        import base64
+        import struct
+
+        from solders.pubkey import Pubkey
+        vt, vs, rt, rs = self.reserves()
+        raw = b"\x17" * 8 + struct.pack("<QQQQQ?", vt, vs, rt, rs, 1_000_000_000_000_000, self.complete) + bytes(Pubkey.from_string(self.creator))
+        return base64.b64encode(raw).decode()
+
+
+def healthy_launch_trades(creator: str, n_buyers: int = 24, n_sellers: int = 6) -> list[tuple[str, float, int]]:
+    from solders.pubkey import Pubkey
+    out = [(creator, 0.5, 100)]  # creator's dev buy in the creation slot
+    for i in range(n_buyers):
+        out.append((str(Pubkey.new_unique()), 0.4 + (i % 3) * 0.1, 101 + i))
+    for i in range(n_sellers):
+        out.append((str(Pubkey.new_unique()), -0.2, 101 + n_buyers + i))
+    return out
+
+
 class FakeMarket:
     def __init__(self) -> None:
         self.tokens: dict[str, FakeToken] = {}
@@ -75,6 +137,20 @@ class FakeMarket:
         self.fail: set[str] = set()  # hosts to fail with 503: {"rugcheck", "rpc", "jupiter", "dex"}
         self.calls: list[str] = []
         self.quote_impact = 0.003  # 0.3% route impact
+        self.launches: dict[str, FakeLaunch] = {}
+
+    def add_launch(self, launch: FakeLaunch, symbol: str = "LAUNCH") -> FakeLaunch:
+        self.launches[launch.mint] = launch
+        if not launch.holders:
+            from solders.pubkey import Pubkey
+            launch.holders = [(launch.creator, 3.0)] + [(str(Pubkey.new_unique()), 1.5) for _ in range(15)]
+        self.tokens[launch.mint] = FakeToken(launch.mint, symbol, price=launch.price_usd(self.sol_price), dex_id="pumpfun", listed=False,
+                                             age_minutes=3, liquidity=launch.sol_bought * self.sol_price)
+        return launch
+
+    def sync_launch(self, launch: FakeLaunch) -> None:
+        """Keep the token's quoted price in line with the curve after changing reserves."""
+        self.tokens[launch.mint].price = launch.price_usd(self.sol_price)
 
     def add(self, t: FakeToken) -> FakeToken:
         self.tokens[t.mint] = t
@@ -102,7 +178,7 @@ class FakeMarket:
     def _pair(self, t: FakeToken) -> dict[str, Any]:
         created = int((datetime.now(UTC) - timedelta(minutes=t.age_minutes)).timestamp() * 1000)
         return {
-            "chainId": "solana", "dexId": "raydium", "pairAddress": f"pair-{t.mint[:10]}",
+            "chainId": "solana", "dexId": t.dex_id, "pairAddress": f"pair-{t.mint[:10]}",
             "baseToken": {"address": t.mint, "symbol": t.symbol, "name": t.symbol},
             "quoteToken": {"address": SOL_MINT, "symbol": "SOL"}, "priceUsd": str(t.price),
             "txns": {"m5": {"buys": t.buys_m5, "sells": t.sells_m5}, "h1": {"buys": t.buys_h1, "sells": t.sells_h1},
@@ -115,7 +191,7 @@ class FakeMarket:
 
     def _dex(self, path: str) -> httpx.Response:
         if path.startswith("/token-profiles/latest") or path.startswith("/token-boosts/latest"):
-            return httpx.Response(200, json=[{"chainId": "solana", "tokenAddress": m} for m in self.tokens])
+            return httpx.Response(200, json=[{"chainId": "solana", "tokenAddress": m} for m, t in self.tokens.items() if t.listed])
         if path.startswith("/tokens/v1/solana/"):
             mints = path.rsplit("/", 1)[1].split(",")
             return httpx.Response(200, json=[self._pair(self.tokens[m]) for m in mints if m in self.tokens])
@@ -179,6 +255,39 @@ class FakeMarket:
 
     def _rpc(self, body: dict[str, Any]) -> httpx.Response:
         method, params = body["method"], body.get("params") or []
+        ok = lambda result: httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})  # noqa: E731
+        curves = {la.curve: la for la in self.launches.values()}
+        if method == "getAccountInfo" and params[0] in curves:
+            from app.integrations.pumpfun import PUMP_PROGRAM_ID
+            return ok({"value": {"owner": PUMP_PROGRAM_ID, "data": [curves[params[0]].account_data(), "base64"]}})
+        if method == "getSignaturesForAddress":
+            la = curves.get(params[0])
+            trades = list(reversed(la.trades))[: params[1]["limit"]] if la else []
+            return ok([{"signature": f"{la.mint[:6]}-{la.trades.index(t)}", "slot": t[2], "err": None} for t in trades] if la else [])
+        if method == "getTransaction":
+            sig = params[0]
+            la = next((x for x in self.launches.values() if sig.startswith(x.mint[:6] + "-")), None)
+            if la is None:
+                return ok(None)
+            trader, delta, slot = la.trades[int(sig.rsplit("-", 1)[1])]
+            pre = 10_000_000_000
+            return ok({"slot": slot, "blockTime": int(datetime.now(UTC).timestamp()) - 120 + slot % 100,
+                       "meta": {"err": None, "preBalances": [5_000_000_000, pre], "postBalances": [5_000_000_000, pre + int(delta * 1e9)]},
+                       "transaction": {"message": {"accountKeys": [{"pubkey": trader}, {"pubkey": la.curve}]}}})
+        if method == "getTokenLargestAccounts":
+            la = self.launches.get(params[0])
+            if la is None:
+                return ok({"value": []})
+            rows = [(la.curve, 100 - sum(p for _, p in la.holders))] + list(la.holders)
+            rows.sort(key=lambda r: r[1], reverse=True)
+            return ok({"value": [{"address": f"ta{i}-{owner[:8]}", "amount": str(int(pct / 100 * 1e15))} for i, (owner, pct) in enumerate(rows[:20])]})
+        if method == "getMultipleAccounts":
+            owners = {}
+            for la in self.launches.values():
+                for i, (owner, _) in enumerate([(la.curve, 0)] + list(la.holders)):
+                    owners[owner[:8]] = owner
+            vals = [{"data": {"parsed": {"info": {"owner": owners.get(a.split("-", 1)[1])}}}} for a in params[0]]
+            return ok({"value": vals})
         if method == "getAccountInfo":
             t = self.tokens.get(params[0])
             if not t:
@@ -219,6 +328,7 @@ async def services(settings: Settings, db: Database, market: FakeMarket):
     svc = build_services(settings, db=db, transport=httpx.MockTransport(market.handler))
     for c in svc.http_clients:
         c.backoff_base = 0.001  # fast retries in tests
+        c.limiter = RateLimiter(rate=10_000, burst=10_000)  # no real endpoint to protect in tests
     svc.executor.retry_delay_s = 0.001
     yield svc
     await svc.aclose()
