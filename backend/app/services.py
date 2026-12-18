@@ -13,6 +13,7 @@ from app.config import Settings
 from app.db.session import Database
 from app.engine.brokers import PaperBroker
 from app.engine.config_store import ConfigStore
+from app.engine.funds import FundsManager
 from app.integrations.dexscreener import DexScreenerClient
 from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.http import HealthRegistry, HttpClient
@@ -44,6 +45,7 @@ class Services:
     paper_broker: PaperBroker
     http_clients: list[HttpClient]
     pumpfun: PumpFunChain | None = None
+    funds: FundsManager | None = None
 
     async def aclose(self) -> None:
         await self.pumpportal.stop()
@@ -82,11 +84,13 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
     rug = RugCheckClient(rug_http)
     jup = JupiterClient(jup_http)
     rpc = SolanaRpc(rpc_https)
+    config = ConfigStore(db)
     return Services(
-        settings=settings, db=db, health=health, config=ConfigStore(db), dex=dex, gecko=gecko, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
+        settings=settings, db=db, health=health, config=config, dex=dex, gecko=gecko, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
         logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
         risk=RiskManager(logger), executor=ExecutorAgent(db, logger), paper_broker=PaperBroker(jup),
         http_clients=[dex_http, gecko_http, rug_http, jup_http, *rpc_https], pumpfun=PumpFunChain(rpc),
+        funds=FundsManager(settings, db, rpc, logger, config),
     )
 
 

@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     live_trading_enabled: bool = False
     wallet_keypair_path: str = ""
 
+    # --- deposits / withdrawals (native SOL on Solana mainnet) ---
+    # Withdrawals can ONLY ever be sent to this address (your own wallet, e.g. Phantom). Empty = withdrawals disabled.
+    withdraw_address: str = ""
+    withdraw_via_telegram: bool = True  # Telegram needs a one-time code; set false to allow dashboard/API only
+
     # --- optional Telegram control & alerts bot ---
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_allowed_chat_ids: str = ""  # comma-separated; only these chats may use the bot
@@ -57,6 +62,19 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [u.strip() for u in self.cors_origins.split(",") if u.strip()]
+
+    @field_validator("withdraw_address")
+    @classmethod
+    def _valid_withdraw_address(cls, v: str) -> str:
+        v = v.strip()
+        if v:
+            from solders.pubkey import Pubkey
+
+            try:
+                Pubkey.from_string(v)
+            except Exception:
+                raise ValueError("WITHDRAW_ADDRESS is not a valid Solana address") from None
+        return v
 
     def validate_for_startup(self) -> None:
         key = self.api_key.get_secret_value()

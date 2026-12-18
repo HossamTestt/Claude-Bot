@@ -3,7 +3,9 @@
 * Only chats listed in TELEGRAM_ALLOWED_CHAT_IDS can see data or control the bot. Any other chat
   only gets its own chat id back (so the owner can add it to .env) — nothing else.
 * It can switch strategy, pause/resume scanning, run demos, close a position and press the kill
-  switch. It can NOT enable LIVE trading or touch the wallet: that stays on the dashboard/server.
+  switch. It can NOT enable LIVE trading: that stays on the dashboard/server. It can show the deposit
+  address/balance and withdraw SOL, but ONLY to the WITHDRAW_ADDRESS fixed in the server .env, and
+  only after a one-time confirmation code.
 * Alerts (entries, exits, halts, demo results) are queued and sent in the background, so a slow or
   unreachable Telegram never delays trading.
 """
@@ -47,6 +49,10 @@ COMMANDS = [
     ("scalp", "اسكالب عملة بعينها: /scalp العنوان"),
     ("unscalp", "شيل عملة من الاسكالب: /unscalp العنوان"),
     ("scalps", "العملات اللي اخترتها للاسكالب"),
+    ("deposit", "عنوان الإيداع (SOL)"),
+    ("balance", "الرصيد وآخر الإيداعات والسحوبات"),
+    ("withdraw", "سحب SOL لمحفظتك: /withdraw 0.5 أو /withdraw all"),
+    ("withdraw_confirm", "تأكيد السحب بالكود: /withdraw_confirm 123456"),
     ("kill", "إيقاف طوارئ وقفل كل الصفقات"),
     ("resume", "استئناف التداول بعد الإيقاف"),
     ("help", "شرح الأوامر"),
@@ -205,6 +211,7 @@ class TelegramBot:
             [("🎮 الديمو", "demo"), ("⏹ أنهِ الديمو", "demo_stop") if demo_running else ("▶️ ديمو $300 / 6 ساعات", "demo_start:300:6")],
             [("🎯 Snipe ✅" if snipe else "🎯 Snipe", "snipe"), ("🛡 Standard ✅" if not snipe else "🛡 Standard", "standard")],
             [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
+            [("💰 الرصيد", "balance"), ("📥 إيداع", "deposit")],
             [("🛑 إيقاف طوارئ", "kill")],
         ]
 
@@ -243,6 +250,8 @@ class TelegramBot:
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume,
+            "deposit": self.cmd_deposit, "balance": self.cmd_balance, "withdraw": self.cmd_withdraw,
+            "withdraw_confirm": self.cmd_withdraw_confirm, "withdraw_cancel": self.cmd_withdraw_cancel,
         }
         h = handlers.get(cmd)
         if h is None:
@@ -263,7 +272,8 @@ class TelegramBot:
 
     async def cmd_help(self, chat_id: int, _: list[str]) -> None:
         lines = ["<b>الأوامر</b>"] + [f"/{c} — {_e(d)}" for c, d in COMMANDS]
-        lines.append("\nالبوت ده مش بيقدر يشغّل التداول بفلوس حقيقية (LIVE). ده من الداشبورد بس.")
+        lines.append("\nالبوت ده مش بيقدر يشغّل التداول بفلوس حقيقية (LIVE). ده من الداشبورد بس."
+                     "\nالسحب بيروح لعنوان محفظتك المحدد في إعدادات السيرفر بس، ومحدش يقدر يغيّره من هنا.")
         await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
 
     async def status_text(self) -> str:
@@ -450,3 +460,78 @@ class TelegramBot:
     async def cmd_resume(self, chat_id: int, _: list[str]) -> None:
         await self.sup.resume(actor="TELEGRAM")
         await self.send(chat_id, "✅ التداول رجع يشتغل.", self.menu_keyboard())
+
+    # ------------------------------------------------------------------ funds (deposit / withdraw)
+    def _funds(self):  # noqa: ANN202
+        f = self.sup.svc.funds
+        if f is None:
+            raise ValueError("وحدة الفلوس مش متاحة")
+        return f
+
+    async def cmd_deposit(self, chat_id: int, _: list[str]) -> None:
+        ov = await self._funds().overview()
+        if not ov["address"]:
+            raise ValueError("المحفظة مش متعملة لسه. على جهازك شغّل: python scripts/create_wallet.py وأعد تشغيل البوت.")
+        bal = f"{ov['balance_sol']:.6f} SOL" if ov["balance_sol"] is not None else "مش قادر أقراه دلوقتي"
+        await self.send(
+            chat_id,
+            "📥 <b>إيداع</b>\nابعت <b>SOL فقط</b> على شبكة <b>Solana</b> لعنوان محفظة البوت:\n\n"
+            f"<code>{_e(ov['address'])}</code>\n\nالرصيد الحالي: <b>{_e(bal)}</b>\n\n"
+            "⚠️ أي عملة تانية أو شبكة تانية (ETH / BSC / USDC ...) هتضيع. الإيداع بيتسجل لوحده خلال دقيقة تقريباً، "
+            "وهيجيلك إشعار.\n💡 ابدأ بمبلغ صغير تجريبي الأول.",
+            self.menu_keyboard(),
+        )
+
+    async def cmd_balance(self, chat_id: int, _: list[str]) -> None:
+        ov = await self._funds().overview()
+        if not ov["address"]:
+            raise ValueError("المحفظة مش متعملة لسه. على جهازك شغّل: python scripts/create_wallet.py")
+        lines = ["💰 <b>الرصيد</b>", f"<code>{_e(ov['address'])}</code>"]
+        if ov["balance_sol"] is None:
+            lines.append(f"⚠️ {_e(ov['error'] or 'مش قادر أقرا الرصيد')}")
+        else:
+            lines.append(f"الرصيد: <b>{ov['balance_sol']:.6f} SOL</b>")
+            lines.append(f"المتاح للسحب: {ov['withdrawable_sol']:.6f} SOL")
+            if ov["reserve_sol"]:
+                lines.append(f"محجوز لصفقات مفتوحة ({ov['open_live_positions']}): {ov['reserve_sol']:.4f} SOL")
+        lines.append("السحب: " + ("مفعّل ✅" if ov["withdraw_enabled"] else "مقفول (WITHDRAW_ADDRESS مش متحدد)"))
+        if ov["recent"]:
+            lines.append("\n<b>آخر الحركات</b>")
+            for r in ov["recent"][:5]:
+                icon = "📥" if r["kind"] == "DEPOSIT" else "📤"
+                lines.append(f"{icon} {r['amount_sol']:.6f} SOL · {_e(r['status'])}")
+        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+
+    async def cmd_withdraw(self, chat_id: int, args: list[str]) -> None:
+        if not self.sup.svc.settings.withdraw_via_telegram:
+            raise ValueError("السحب من تيليجرام مقفول. استخدم الداشبورد.")
+        if not args:
+            raise ValueError("اكتب المبلغ: /withdraw 0.5 أو /withdraw all")
+        from app.engine.funds import parse_amount_sol
+
+        req = await self._funds().request_withdrawal(parse_amount_sol(args[0]), actor="TELEGRAM")
+        what = "كل المتاح" if req["all"] else "المبلغ"
+        await self.send(
+            chat_id,
+            f"📤 <b>طلب سحب</b>\n{what}: <b>{req['amount_sol']:.6f} SOL</b>\nرسوم الشبكة: ~{req['fee_sol']:.6f} SOL\n"
+            f"هيتبقى في المحفظة: {req['remaining_sol']:.6f} SOL\nإلى (عنوان محفظتك المحدد في السيرفر):\n"
+            f"<code>{_e(req['destination'])}</code>\n\nللتأكيد خلال {req['expires_in_s']} ثانية ابعت:\n"
+            f"<code>/withdraw_confirm {req['code']}</code>",
+            [[("❌ إلغاء", "withdraw_cancel")]],
+        )
+
+    async def cmd_withdraw_confirm(self, chat_id: int, args: list[str]) -> None:
+        if not args:
+            raise ValueError("اكتب الكود: /withdraw_confirm 123456")
+        res = await self._funds().confirm_withdrawal(args[0], actor="TELEGRAM")
+        icon = {"CONFIRMED": "✅", "SUBMITTED": "⏳"}.get(res["status"], "⚠️")
+        txt = f"{icon} السحب: <b>{_e(res['status'])}</b>\n{res['amount_sol']:.6f} SOL → <code>{_e(res['destination'])}</code>"
+        if res.get("signature"):
+            txt += f"\nhttps://solscan.io/tx/{_e(res['signature'])}"
+        if res.get("error"):
+            txt += f"\n{_e(res['error'])}"
+        await self.send(chat_id, txt, self.menu_keyboard())
+
+    async def cmd_withdraw_cancel(self, chat_id: int, _: list[str]) -> None:
+        had = self._funds().cancel_pending()
+        await self.send(chat_id, "تم إلغاء طلب السحب." if had else "مفيش طلب سحب معلّق.", self.menu_keyboard())

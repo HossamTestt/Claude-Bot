@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.risk import PortfolioState
-from app.db.models import Order, PaperAccount, Position, PortfolioSnapshot
+from app.db.models import FundTransfer, Order, PaperAccount, Position, PortfolioSnapshot
 
 
 def day_start(now: datetime | None = None) -> datetime:
@@ -80,6 +80,18 @@ def consecutive_losses(closed_desc: list[Position]) -> int:
     return n
 
 
+async def _net_transfers_usd(s: AsyncSession, mode: str, since: datetime, sol_price_usd: float | None) -> float:
+    """USD value (at the current SOL price) of net deposits minus withdrawals since `since`. LIVE only."""
+    if mode != "LIVE" or not sol_price_usd:
+        return 0.0
+    when = func.coalesce(FundTransfer.block_time, FundTransfer.created_at)
+    dep = await s.scalar(select(func.coalesce(func.sum(FundTransfer.amount_lamports), 0)).where(
+        FundTransfer.kind == "DEPOSIT", FundTransfer.status == "CONFIRMED", when >= since))
+    wd = await s.scalar(select(func.coalesce(func.sum(FundTransfer.amount_lamports + FundTransfer.fee_lamports), 0)).where(
+        FundTransfer.kind == "WITHDRAW", FundTransfer.status.in_(("CONFIRMED", "SUBMITTED")), when >= since))
+    return (int(dep or 0) - int(wd or 0)) / 1_000_000_000 * sol_price_usd
+
+
 async def portfolio_state(
     s: AsyncSession,
     mode: str,
@@ -92,6 +104,7 @@ async def portfolio_state(
     scalp_max_reentries: int = 3,
     since: datetime | None = None,
     streak_since: datetime | None = None,
+    sol_price_usd: float | None = None,
 ) -> tuple[PortfolioState, dict[str, Any]]:
     """`since` scopes history (closed trades, snapshots, trade counts) to a session, e.g. a demo run
     on a fresh paper account, so results from an earlier account don't leak into its risk limits."""
@@ -112,7 +125,11 @@ async def portfolio_state(
     snap = (await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode, PortfolioSnapshot.created_at < ds,
                                                            *([PortfolioSnapshot.created_at >= since] if since is not None else []))
                             .order_by(PortfolioSnapshot.created_at.desc()).limit(1))).scalars().first()
-    day_start_equity = snap.equity_usd if snap else equity - realized_today - unrealized_opened_today
+    # A deposit or withdrawal moves equity but is NOT a trading gain/loss. Without this, withdrawing half the wallet
+    # would look like a 50% daily drawdown and trip the risk halt (and a deposit would hide real losses).
+    # (The fallback below is already transfer-neutral because it is derived from current equity minus P&L.)
+    net_transfers_usd = await _net_transfers_usd(s, mode, ds, sol_price_usd)
+    day_start_equity = snap.equity_usd + net_transfers_usd if snap else equity - realized_today - unrealized_opened_today
     trades_today = (await s.execute(select(func.count(Order.id)).where(Order.mode == mode, Order.side == "BUY", Order.status == "FILLED", Order.created_at >= ds_hist))).scalar_one()
     recent_closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED",
                                                                  *([Position.closed_at >= since] if since is not None else []))

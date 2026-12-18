@@ -65,6 +65,16 @@ class SolanaRpc:
         res = await self.call("getBalance", [pubkey, {"commitment": "confirmed"}])
         return int(res["value"])
 
+    async def get_latest_blockhash(self) -> tuple[str, int]:
+        """(blockhash, lastValidBlockHeight) for building a transaction."""
+        res = await self.call("getLatestBlockhash", [{"commitment": "confirmed"}])
+        v = res["value"]
+        return str(v["blockhash"]), int(v["lastValidBlockHeight"])
+
+    async def get_signatures_for_address(self, address: str, limit: int = 25) -> list[dict[str, Any]]:
+        res = await self.call("getSignaturesForAddress", [address, {"limit": limit, "commitment": "confirmed"}])
+        return list(res or [])
+
     async def get_block_height(self) -> int:
         return int(await self.call("getBlockHeight", [{"commitment": "confirmed"}]))
 

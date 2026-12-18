@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import desc, func, or_, select
 
 from app.agents.supervisor import LIVE_CONFIRMATION_PHRASE, Supervisor
+from app.engine.funds import FundsError, parse_amount_sol
 from app.engine.technicals import Candle, analyze_technicals
 from app.db.models import (
     AnalysisResult,
@@ -65,7 +66,8 @@ async def dashboard(req: Request) -> dict[str, Any]:
         # ---- portfolio & risk ----
         if cash is not None:
             pf, extra = await portfolio_state(s, mode, cash, strategy_params(cfg)["cooldown_minutes"],
-                                              since=paper_since if mode == "PAPER" else None, streak_since=s_.streak_since())
+                                              since=paper_since if mode == "PAPER" else None, streak_since=s_.streak_since(),
+                                              sol_price_usd=s_.sol_price)
             sp = strategy_params(cfg)  # limits of the active strategy (SNIPE has its own)
             exposure_limit = pf.equity_usd * sp["max_exposure_pct"] / 100
             out["portfolio"] = {
@@ -533,3 +535,34 @@ async def close_pos(req: Request, pos_id: int) -> dict[str, Any]:
     if not ok:
         raise HTTPException(502, "exit failed; see logs (will NOT auto-retry for manual closes unless a rule triggers)")
     return {"closed": True}
+
+
+# ------------------------------------------------------------------ funds (deposit / withdraw, native SOL)
+class WithdrawBody(BaseModel):
+    amount_sol: str = Field(..., min_length=1, max_length=24, description='decimal SOL amount (e.g. "0.5") or "all"')
+    confirmation: str = Field(..., max_length=200)
+
+
+def _funds(req: Request):  # noqa: ANN202
+    f = req.app.state.services.funds
+    if f is None:
+        raise HTTPException(503, "funds module unavailable")
+    return f
+
+
+@router.get("/funds")
+async def funds_overview(req: Request) -> dict[str, Any]:
+    """Deposit address + live SOL balance + withdrawable amount + recent deposits/withdrawals."""
+    return await _funds(req).overview()
+
+
+@router.post("/funds/withdraw", dependencies=control)
+async def funds_withdraw(req: Request, body: WithdrawBody) -> dict[str, Any]:
+    """Withdraw SOL to the server-configured WITHDRAW_ADDRESS (the destination can never be chosen here)."""
+    try:
+        amount = parse_amount_sol(body.amount_sol)
+        return await _funds(req).withdraw_with_phrase(amount, body.confirmation, actor="USER")
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from None
+    except FundsError as e:
+        raise HTTPException(400, str(e)) from None

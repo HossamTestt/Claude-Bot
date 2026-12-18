@@ -14,6 +14,7 @@
 | 10 Testing | pytest suites + frontend vitest | Done: 77 backend + 12 frontend tests passing; tsc, eslint, and build clean |
 | 11 Deployment | Dockerfiles, compose, docs | Written; **not executed** (Docker not installed on build machine) |
 | 12 Validation | Live paper run against real market data | Done: 8 scans / 35 monitor cycles with 0 errors; no token met the entry threshold, so no trades |
+| 13 Deposits & withdrawals | Dedicated wallet creation, on-chain deposit detection, whitelisted-address SOL withdrawal (API + Telegram), ledger, risk-accounting fix; see FUNDS.md | Done: 194 backend tests passing (34 new); **not yet exercised on mainnet** |
 
 Assumptions:
 - Quote currency for trading is SOL; accounting is in USD using Jupiter's SOL price.

@@ -124,6 +124,8 @@ class Supervisor(BaseAgent):
         self.pinned_notes: dict[str, dict[str, str]] = {}  # coin you picked → last decision, shown on the dashboard
         self.launch_stats: dict[str, int] = {"tracked": 0, "snapshots": 0, "evaluated": 0, "qualified": 0}
         self._exec_prices: dict[int, deque[float]] = {}  # recent executable prices per open SNIPE position (volatility)
+        if svc.funds is not None:
+            svc.funds.notify = self.notify  # deposit / withdrawal alerts reach Telegram
 
     MAX_EXEC_FAIL_STREAK = 3
 
@@ -175,7 +177,13 @@ class Supervisor(BaseAgent):
                 asyncio.create_task(self._loop("scan", self._scheduled_scan, lambda: self.cfg.scan_interval_seconds)),
                 asyncio.create_task(self._loop("monitor", self.monitor_cycle, lambda: self.cfg.monitor_interval_seconds)),
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
+                asyncio.create_task(self._loop("funds", self._funds_cycle, lambda: 45)),
             ]
+
+    async def _funds_cycle(self) -> None:
+        """Detect deposits and settle in-flight withdrawals. Idle (no RPC calls) until a wallet exists."""
+        if self.svc.funds is not None:
+            await self.svc.funds.housekeeping()
 
     async def _scheduled_scan(self) -> None:
         if self.scan_paused:
@@ -756,7 +764,7 @@ class Supervisor(BaseAgent):
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
-                since=since, streak_since=self.streak_since(),
+                since=since, streak_since=self.streak_since(), sol_price_usd=self.sol_price,
             )
 
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
@@ -1130,7 +1138,7 @@ class Supervisor(BaseAgent):
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
-                since=since, streak_since=self.streak_since(),
+                since=since, streak_since=self.streak_since(), sol_price_usd=self.sol_price,
             )
             closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED",
                                                                   *([Position.closed_at >= since] if since is not None else []))

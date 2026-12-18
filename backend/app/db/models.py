@@ -294,3 +294,19 @@ class PerformanceMetric(Base, TimestampMixin):
     period: Mapped[str] = mapped_column(String(16))  # e.g. 2026-12-17 or "all"
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON)
     __table_args__ = (UniqueConstraint("mode", "period", name="uq_perf_mode_period"),)
+
+
+class FundTransfer(Base, TimestampMixin):
+    """Ledger of real SOL moving in (DEPOSIT) or out (WITHDRAW) of the trading wallet."""
+    __tablename__ = "fund_transfers"
+    __table_args__ = (UniqueConstraint("signature", name="uq_fund_transfers_signature"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)  # DEPOSIT | WITHDRAW
+    status: Mapped[str] = mapped_column(String(16), index=True)  # SUBMITTED | CONFIRMED | FAILED | EXPIRED
+    amount_lamports: Mapped[int] = mapped_column(BigInteger)
+    fee_lamports: Mapped[int] = mapped_column(BigInteger, default=0)
+    counterparty: Mapped[str] = mapped_column(String(64))  # deposit: sender, withdraw: destination
+    signature: Mapped[str | None] = mapped_column(String(100))
+    actor: Mapped[str | None] = mapped_column(String(32))
+    error: Mapped[str | None] = mapped_column(Text)
+    block_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

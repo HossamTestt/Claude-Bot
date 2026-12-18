@@ -26,6 +26,7 @@ def test_wallet_signer_never_exposes_secret(tmp_path):
     kp = Keypair()
     f = tmp_path / "kp.json"
     f.write_text(json.dumps(list(bytes(kp))))
+    f.chmod(0o600)  # POSIX permission gate (no-op on Windows)
     w = WalletSigner.from_file(str(f))
     assert "REDACTED" in repr(w) and str(kp) not in repr(w) and str(kp) not in str(w)
     with pytest.raises(TypeError):
