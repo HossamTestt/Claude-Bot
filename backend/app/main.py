@@ -34,9 +34,24 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if not await svc.db.ping():
             raise RuntimeError("database unreachable at startup")
         await supervisor.start(run_loops=settings.supervisor_autostart if run_loops is None else run_loops)
+        bot = None
+        tg_health = svc.health.get("telegram", requires_credentials=True)
+        token = settings.telegram_bot_token.get_secret_value()
+        tg_health.configured = bool(token)
+        tg_health.status = "UNKNOWN" if token else "UNCONFIGURED"
+        if token:
+            from app.integrations.telegram import TelegramBot, parse_chat_ids
+
+            bot = TelegramBot(token, parse_chat_ids(settings.telegram_allowed_chat_ids), supervisor, tg_health)
+            supervisor.notifier = bot
+            bot.start()
+        app.state.telegram = bot
         try:
             yield
         finally:
+            if bot is not None:
+                supervisor.notifier = None
+                await bot.stop()
             await supervisor.stop()
             await svc.aclose()
             await svc.db.dispose()

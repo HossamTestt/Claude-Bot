@@ -54,6 +54,18 @@ class FakeToken:
     risks: list[dict[str, Any]] = field(default_factory=list)
     lp_locked: float = 100
     rugged: bool = False
+    closes: list[float] | None = None  # 1-minute closes served as GeckoTerminal OHLCV (None → no chart)
+
+
+def uptrend_closes(price: float, n: int = 40, step: float = 0.004) -> list[float]:
+    """Steady climb with small pullbacks, ending at `price` (EMA9 > EMA21, RSI healthy, not overbought)."""
+    out = []
+    p = price / (1 + step * 0.6) ** n
+    for i in range(n):
+        p *= (1 + step) if i % 3 else (1 - step * 0.8)
+        out.append(p)
+    scale = price / out[-1]
+    return [x * scale for x in out]
 
 
 class FakeMarket:
@@ -73,7 +85,8 @@ class FakeMarket:
         host = req.url.host
         path = req.url.path
         self.calls.append(f"{req.method} {host}{path}")
-        key = {"api.dexscreener.com": "dex", "api.rugcheck.xyz": "rugcheck", "lite-api.jup.ag": "jupiter"}.get(host, "rpc")
+        key = {"api.dexscreener.com": "dex", "api.rugcheck.xyz": "rugcheck", "lite-api.jup.ag": "jupiter",
+               "api.geckoterminal.com": "gecko"}.get(host, "rpc")
         if key in self.fail:
             return httpx.Response(503, text="unavailable")
         if key == "dex":
@@ -82,6 +95,8 @@ class FakeMarket:
             return self._rug(path)
         if key == "jupiter":
             return self._jup(req)
+        if key == "gecko":
+            return self._gecko(path)
         return self._rpc(json.loads(req.content))
 
     def _pair(self, t: FakeToken) -> dict[str, Any]:
@@ -105,6 +120,19 @@ class FakeMarket:
             mints = path.rsplit("/", 1)[1].split(",")
             return httpx.Response(200, json=[self._pair(self.tokens[m]) for m in mints if m in self.tokens])
         return httpx.Response(404)
+
+    def _gecko(self, path: str) -> httpx.Response:
+        pair = path.split("/pools/")[1].split("/")[0]
+        t = next((x for x in self.tokens.values() if f"pair-{x.mint[:10]}" == pair), None)
+        rows = []
+        if t and t.closes:
+            t0 = int(datetime.now(UTC).timestamp()) - 60 * len(t.closes)
+            prev = t.closes[0]
+            for i, c in enumerate(t.closes):
+                o = prev
+                rows.append([t0 + 60 * i, o, max(o, c) * 1.001, min(o, c) * 0.999, c, 1000.0])
+                prev = c
+        return httpx.Response(200, json={"data": {"attributes": {"ohlcv_list": rows}}})
 
     def _rug(self, path: str) -> httpx.Response:
         mint = path.split("/")[3]

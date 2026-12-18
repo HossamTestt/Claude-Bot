@@ -63,6 +63,47 @@ and risk-checks, but never opens positions.
 | Solana RPC | recommended | `SOLANA_RPC_URLS` takes a comma-separated list and fails over automatically. The public endpoint rate-limits heavily (HTTP 429). |
 | Claude advisor | `ant auth login` or `ANTHROPIC_API_KEY` | Set `AI_ADVISOR_ENABLED=true`. Uses `claude-opus-5-5` at low effort, only for tokens that already scored as opportunities. It can only veto. API usage is billed by Anthropic. |
 
+## Strategies: STANDARD and SNIPE
+
+Pick the strategy in **Settings → Strategy** or from Telegram (`/snipe`, `/standard`). Open positions keep
+the exit rules of the strategy they were opened with.
+
+**STANDARD**: the full security filter must PASS and the Analyst score must reach `min_score` (80).
+Positions are 2% of equity, with stop -6%, trailing from +12%, take-profit +25% and a 4-hour max hold.
+
+**SNIPE ("snatch & run")** skips the slow score and LP-lock rules but only trades a *real* token:
+
+| Check | Default | Why |
+|---|---|---|
+| Can exit | no freeze authority, sell tax, restrictive Token-2022, rug flag or honeypot flow; liquidity ≥ $10k | never buy what you can't sell |
+| Real trading | ≥ 150 txns/h, sellers ≥ 25% of txns, ≥ $15k volume/h, avg trade ≤ $2,500, volume ≤ 15× liquidity | real two-sided market, not wash trading |
+| Real holders | ≥ 150 holders, top-10 ≤ 50%, largest ≤ 20%, mint authority revoked, pair ≥ 5 min old | not a fresh insider token |
+| Entry setup | ≥ 15 buys in 5m and buys ≥ 1.3× sells; chart (1-min candles): not downtrend / at resistance, score ≥ 60, RSI ≤ 72, ≥ 6% room to resistance; either MOMENTUM (5m +1%…+30%, EMA9 > EMA21) or BOUNCE (green candle off support) | trade a setup, not noise |
+| Exit | take-profit +10%, trailing from +5% (3% distance), stop -6%, max hold 10 min | take the gain and leave |
+| Re-entry | same token again after 5 min (win) or 30 min (loss), max 4 trades per token per 6 h, only on a new setup | repeat what works without revenge trading |
+| Size | 5% of equity (max $50), ≤ 5 open, ≤ 30% exposure; halt after 6 losses in a row or -15% in a day | small bets |
+
+Paper results for SNIPE are an upper bound: prices are checked every 10 s, and in a real fast dump a
+stop can fill far below its level; MEV and priority fees are not simulated.
+
+## Demo runs
+
+The **Demo** tab (or `/demo_start 300 6` in Telegram) starts a fresh paper account with the given balance
+for the given hours, trades with the current strategy, stops opening trades when time is up and
+closes what is still open. Results stay visible in the tab and in `/demo`.
+
+## Telegram bot
+
+1. In Telegram, open **@BotFather** → `/newbot` → choose a name → copy the token.
+2. In `backend/.env` set `TELEGRAM_BOT_TOKEN=<token>`, start the backend.
+3. Send `/start` to your bot. It answers with your chat id.
+4. Set `TELEGRAM_ALLOWED_CHAT_IDS=<that id>` and restart the backend.
+
+Only allowed chats can see data or use the controls. The bot sends an alert for every entry, exit,
+halt and demo result, and offers: status, open positions, recent trades, demo start/stop/result,
+strategy switch, pause/resume scanning, recent decisions, close a position, kill switch (with
+confirmation) and resume. It cannot enable LIVE trading.
+
 ## Enabling live trading safely
 
 Live trading needs **all four** of these:

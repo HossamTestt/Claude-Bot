@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,7 +15,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from app.agents.base import AgentStatus, BaseAgent
-from app.agents.risk import PositionView, snipe_exit_blockers, snipe_momentum
+from app.agents.risk import PositionView, snipe_entry_signal, snipe_exit_blockers, snipe_realness_issues, snipe_reentry_block
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
@@ -110,8 +111,15 @@ class Supervisor(BaseAgent):
         self.price_fail_since: dict[int, datetime] = {}
         self.exec_fail_streak = 0
         self.scan_paused = False
+        self.notifier = None  # e.g. TelegramBot: has .notify(text), must never block or raise
+        self._entry_reason: dict[str, str] = {}
 
     MAX_EXEC_FAIL_STREAK = 3
+
+    def notify(self, text: str) -> None:
+        if self.notifier is not None:
+            with contextlib.suppress(Exception):
+                self.notifier.notify(text)
 
     # ------------------------------------------------------------------ properties
     @property
@@ -363,7 +371,7 @@ class Supervisor(BaseAgent):
         # ---- FILTER ----
         sec = await self.svc.filter.check(c, cfg.filters)
         snipe = cfg.strategy == Strategy.SNIPE
-        snipe_blockers = snipe_exit_blockers(c, sec, cfg) if snipe else []
+        snipe_blockers = (snipe_exit_blockers(c, sec, cfg) + snipe_realness_issues(c, sec, cfg)) if snipe else []
         async with self.svc.db.session() as s:
             chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
                                 verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
@@ -389,7 +397,7 @@ class Supervisor(BaseAgent):
         if snipe:
             if snipe_blockers:
                 out["rejected"] += 1
-                await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: SNIPE skip — {'; '.join(snipe_blockers[:3])}",
+                await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: SNIPE skip — {'; '.join(snipe_blockers[:4])}",
                                           {"mint": c.mint, "reasons": snipe_blockers})
                 return out
         elif sec.verdict != Verdict.PASS:
@@ -399,7 +407,7 @@ class Supervisor(BaseAgent):
             return out
         out["passed"] += 1
         if snipe:
-            await self.svc.logger.log("INFO", "FILTER", "snipe_pass", f"{label}: exit looks possible (standard verdict {sec.verdict.value})", {"mint": c.mint})
+            await self.svc.logger.log("INFO", "FILTER", "snipe_pass", f"{label}: real token, exit looks possible (standard verdict {sec.verdict.value})", {"mint": c.mint})
         else:
             await self.svc.logger.log("INFO", "FILTER", "token_pass", f"{label}: PASS (no rejection rule fired on available data)", {"mint": c.mint})
 
@@ -408,6 +416,14 @@ class Supervisor(BaseAgent):
             hist = list((await s.execute(select(MarketSnapshot.holder_count).where(MarketSnapshot.token_id == token_id, MarketSnapshot.holder_count.is_not(None))
                                          .order_by(MarketSnapshot.created_at).limit(50))).scalars())
         ana = await self.svc.analyst.analyse(c, sec, cfg, hist)
+        snipe_ta: dict[str, Any] | None = None
+        if snipe:
+            snipe_ta = await self._technicals(c)
+            sig_ok, sig_msg = snipe_entry_signal(c, cfg, snipe_ta)
+            if sig_ok:
+                block = await self._snipe_reentry_block(token_id)
+                if block:
+                    sig_ok, sig_msg = False, f"re-entry wait: {block}"
         async with self.svc.db.session() as s:
             ar = AnalysisResult(token_id=token_id, snapshot_id=snap_id, score=ana.score, tier=ana.tier.value, confidence=ana.confidence,
                                 factors={f.name: f.model_dump() for f in ana.factors}, explanation=ana.explanation, warnings=ana.warnings,
@@ -418,29 +434,24 @@ class Supervisor(BaseAgent):
             opp.analysis_id, opp.score, opp.tier = ar.id, ana.score, ana.tier.value
             await lifecycle.transition(s, opp, State.ANALYZED, "ANALYST", {"score": ana.score, "confidence": ana.confidence})
             if snipe:
-                mom_ok, mom_msg = snipe_momentum(c, cfg)
-                to = State.OPPORTUNITY if mom_ok else State.SCORE_REJECTED
-                await lifecycle.transition(s, opp, to, "ANALYST", {"strategy": "SNIPE", "momentum": mom_msg, "tier": ana.tier.value})
+                to = State.OPPORTUNITY if sig_ok else State.SCORE_REJECTED
+                await lifecycle.transition(s, opp, to, "ANALYST", {"strategy": "SNIPE", "signal": sig_msg, "tier": ana.tier.value})
             else:
                 to = {Tier.REJECT: State.SCORE_REJECTED, Tier.WATCHLIST: State.WATCHLIST}.get(ana.tier, State.OPPORTUNITY)
                 await lifecycle.transition(s, opp, to, "ANALYST", {"tier": ana.tier.value})
         await self.svc.logger.log("INFO", "ANALYST", "token_scored", f"{label}: {ana.explanation}", {"mint": c.mint, "score": ana.score, "tier": ana.tier.value})
         if snipe:
-            await self.svc.logger.log("INFO", "ANALYST", "snipe_signal" if mom_ok else "snipe_no_signal", f"{label}: {mom_msg}", {"mint": c.mint})
-            if not mom_ok:
+            await self.svc.logger.log("INFO", "ANALYST", "snipe_signal" if sig_ok else "snipe_no_signal", f"{label}: {sig_msg}", {"mint": c.mint})
+            if not sig_ok:
                 return out
+            self._entry_reason[c.mint] = sig_msg
             out["opportunities"] += 1
-            entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
+            entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, ta=snipe_ta)
             out["entries"] += 1 if entered else 0
             return out
         if ana.tier not in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY):
             return out
-        ta: dict[str, Any] | None = None
-        if c.market.pair_address and c.market.price_usd:
-            with contextlib.suppress(Exception):
-                candles = await self.svc.gecko.ohlcv(c.market.pair_address, timeframe="minute", aggregate=1, limit=60)
-                if len(candles) >= 5:
-                    ta = analyze_technicals(candles, c.market.price_usd, c.market.buys_m5, c.market.sells_m5)
+        ta = await self._technicals(c)
         if scalp_ref_price is not None:
             ok, reason = is_scalp_bounce_ready(c, scalp_ref_price, cfg, ta=ta)
             if not ok:
@@ -454,6 +465,30 @@ class Supervisor(BaseAgent):
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
         out["entries"] += 1 if entered else 0
         return out
+
+    async def _technicals(self, c: Candidate) -> dict[str, Any] | None:
+        """1-minute candles (GeckoTerminal) → RSI / EMA / support-resistance verdict. None if unavailable."""
+        if not (c.market.pair_address and c.market.price_usd):
+            return None
+        with contextlib.suppress(Exception):
+            candles = await self.svc.gecko.ohlcv(c.market.pair_address, timeframe="minute", aggregate=1, limit=60)
+            if len(candles) >= 5:
+                return analyze_technicals(candles, c.market.price_usd, c.market.buys_m5, c.market.sells_m5)
+        return None
+
+    async def _snipe_reentry_block(self, token_id: int) -> str | None:
+        cfg = self.cfg
+        now = datetime.now(UTC)
+        async with self.svc.db.session() as s:
+            rows = (await s.execute(select(Position.closed_at, Position.realized_pnl_usd, Position.status)
+                                    .where(Position.token_id == token_id, Position.strategy == Strategy.SNIPE.value,
+                                           Position.created_at >= now - timedelta(hours=cfg.snipe_token_window_hours))
+                                    .order_by(Position.created_at.desc()))).all()
+        if any(st != "CLOSED" for _, _, st in rows):
+            return "already holding this token"
+        hist = [(_aware(ca), pnl or 0.0) for ca, pnl, _ in rows if ca is not None]
+        hist.sort(key=lambda x: x[0], reverse=True)
+        return snipe_reentry_block(hist, cfg, now)
 
     # ------------------------------------------------------------------ risk + execution
     async def paper_since(self) -> datetime | None:
@@ -474,7 +509,8 @@ class Supervisor(BaseAgent):
                 since=since,
             )
 
-    async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport) -> bool:
+    async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
+                                 ta: dict[str, Any] | None = None) -> bool:
         cfg = self.cfg
         broker = self.execution_broker()
         mode = broker.mode if broker else cfg.mode.value
@@ -482,7 +518,7 @@ class Supervisor(BaseAgent):
             await self.svc.logger.log("INFO", self.name, "demo_no_entry", f"{c.symbol or c.mint[:8]}: demo time is up, no new entries")
             return False
         pf, _ = await self._portfolio(mode)
-        dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg)
+        dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg, ta=ta)
         label = c.symbol or c.mint[:8]
         async with self.svc.db.session() as s:
             opp = await s.get(Opportunity, opp_id)
@@ -587,6 +623,11 @@ class Supervisor(BaseAgent):
                                       f"{c.symbol}: BUY ${fill.notional_usd:.2f} @ ${fill.fill_price_usd:.8g} ({broker.mode}{', SNIPE' if strategy == 'SNIPE' else ''}), fee ${fill.fee_usd:.4f}, impact {fill.price_impact_pct or 0:.2f}%",
                                       {"order_id": order_id, "mode": broker.mode})
             self.exec_fail_streak = 0
+            why = self._entry_reason.pop(c.mint, None)
+            self.notify(f"🟢 <b>شراء {html.escape(c.symbol or c.mint[:6])}</b> [{strategy} · {broker.mode}]\n"
+                        f"الحجم ${fill.notional_usd:,.2f} بسعر ${fill.fill_price_usd:.8g}\n"
+                        f"هدف الربح +{strategy_params(cfg, strategy)['take_profit_pct']:g}% · وقف الخسارة -{strategy_params(cfg, strategy)['stop_loss_pct']:g}%"
+                        + (f"\nالسبب: {html.escape(why[:200])}" if why else ""))
         else:
             await self.svc.logger.log("WARNING", "EXECUTOR", "execution_failed", f"{c.symbol}: BUY failed — {fill.error}", {"order_id": order_id})
             # count only LIVE failures toward the halt breaker (paper price-impact declines are normal)
@@ -701,6 +742,12 @@ class Supervisor(BaseAgent):
                 if opp is not None and opp.state == State.POSITION_OPEN.value:
                     await lifecycle.transition(s, opp, State.POSITION_CLOSED, "EXECUTOR", {"reason": reason, "pnl_usd": p.realized_pnl_usd})
             pnl = p.realized_pnl_usd
+            cost, opened_at, pmode, pstrat = p.cost_usd, _aware(p.created_at), p.mode, p.strategy
+        held = (datetime.now(UTC) - opened_at).total_seconds() / 60 if opened_at else 0
+        reason_ar = {"TAKE_PROFIT": "هدف الربح", "TRAILING_STOP": "trailing stop", "STOP_LOSS": "وقف الخسارة", "MAX_HOLD": "انتهى وقت الصفقة",
+                     "MANUAL": "قفل يدوي", "EMERGENCY": "إيقاف طوارئ", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason, reason)
+        self.notify(f"{'✅' if pnl > 0 else '🔴'} <b>بيع {html.escape(symbol or mint[:6])}</b> [{pstrat} · {pmode}]\n"
+                    f"النتيجة {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} ({pnl / cost * 100 if cost else 0:+.1f}%) · {reason_ar} · بعد {held:.0f} دقيقة")
         kind = {"STOP_LOSS": "STOP_LOSS_HIT", "TAKE_PROFIT": "TAKE_PROFIT_HIT", "TRAILING_STOP": "TRAILING_STOP_HIT"}.get(reason)
         if kind:
             await self.svc.logger.risk_event(kind, "INFO", f"{symbol}: {reason} exit, P&L ${pnl:+.2f}", position_id, {"pnl_usd": pnl})
@@ -779,6 +826,7 @@ class Supervisor(BaseAgent):
         self.svc.risk.halt(reason)
         await self.svc.config.set_runtime(halted=True, halt_reason=reason)
         await self.svc.logger.risk_event("KILL_SWITCH" if emergency else "TRADING_HALTED", "CRITICAL", f"{actor}: {reason}")
+        self.notify(f"🛑 <b>التداول اتوقف</b> ({html.escape(actor)}): {html.escape(reason)}\nللرجوع: /resume")
         closed = 0
         if emergency and self.cfg.emergency_action == EmergencyAction.CLOSE_ALL:
             async with self.svc.db.session() as s:
@@ -869,12 +917,15 @@ class Supervisor(BaseAgent):
         pair = pairs[mint]
         base = pair.get("baseToken") or {}
         c = Candidate(mint=mint, symbol=base.get("symbol"), name=base.get("name"), discovery_source="approval", market=parse_pair(pair))
-        sec = SecurityReport(mint=mint, verdict=Verdict(chk.verdict), reasons=chk.reasons, verified_facts=chk.verified_facts)
+        vf = chk.verified_facts or {}
+        sec = SecurityReport(mint=mint, verdict=Verdict(chk.verdict), reasons=chk.reasons, verified_facts=vf,
+                             top10_holder_pct=vf.get("top10_holder_pct_ex_pools"), holder_count=vf.get("holder_count"))
         ar = AnalysisReport(mint=mint, score=ana.score, tier=Tier(ana.tier), confidence=ana.confidence,
                             factors=[FactorScore(**f) for f in (ana.factors or {}).values()], explanation=ana.explanation)
         broker = self.execution_broker()
         pf, _ = await self._portfolio(broker.mode if broker else "PAPER")
-        dec = self.svc.risk.approve_entry(c, sec, ar, pf, self.cfg)
+        ta = await self._technicals(c) if self.cfg.strategy == Strategy.SNIPE else None
+        dec = self.svc.risk.approve_entry(c, sec, ar, pf, self.cfg, ta=ta)
         if dec.status.value != "APPROVED":
             async with self.svc.db.session() as s:
                 prop = await s.get(TradeProposal, prop_id)
@@ -969,6 +1020,8 @@ class Supervisor(BaseAgent):
         pnl = snap["equity"] - d["starting_balance_usd"]
         await self.svc.logger.log("WARNING", self.name, "demo_finished",
                                   f"Demo finished: ${d['starting_balance_usd']:,.2f} → ${snap['equity']:,.2f} ({pnl:+,.2f})", d)
+        self.notify(f"🏁 <b>الديمو خلص</b>: ${d['starting_balance_usd']:,.2f} ← ${snap['equity']:,.2f} "
+                    f"({'+' if pnl >= 0 else '-'}${abs(pnl):,.2f}, {pnl / d['starting_balance_usd'] * 100:+.2f}%)\nالتفاصيل: /demo")
 
     async def demo_report(self) -> dict[str, Any]:
         d = self.demo
@@ -1042,7 +1095,7 @@ class Supervisor(BaseAgent):
             "last_monitor_at": self.last_monitor_at.isoformat() if self.last_monitor_at else None,
             "sol_price_usd": self.sol_price,
             "logger_write_failures": self.svc.logger.write_failures,
-            "strategy": self.cfg.strategy.value,
+            "strategy": str(self.cfg.strategy),
             "demo": rt.get("demo"),
         }
 

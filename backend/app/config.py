@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     live_trading_enabled: bool = False
     wallet_keypair_path: str = ""
 
+    # --- optional Telegram control & alerts bot ---
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_allowed_chat_ids: str = ""  # comma-separated; only these chats may use the bot
+
     # --- optional AI advisory ---
     ai_advisor_enabled: bool = False
     ai_advisor_model: str = "claude-opus-5-5"

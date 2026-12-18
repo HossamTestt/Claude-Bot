@@ -1,0 +1,411 @@
+"""Telegram control & alerts bot (long polling, no extra dependencies).
+
+* Only chats listed in TELEGRAM_ALLOWED_CHAT_IDS can see data or control the bot. Any other chat
+  only gets its own chat id back (so the owner can add it to .env) — nothing else.
+* It can switch strategy, pause/resume scanning, run demos, close a position and press the kill
+  switch. It can NOT enable LIVE trading or touch the wallet: that stays on the dashboard/server.
+* Alerts (entries, exits, halts, demo results) are queued and sent in the background, so a slow or
+  unreachable Telegram never delays trading.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import html
+import logging
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import httpx
+from sqlalchemy import select
+
+from app.db.models import Position, SystemLog
+from app.schemas.config import Strategy
+
+if TYPE_CHECKING:
+    from app.agents.supervisor import Supervisor
+    from app.integrations.http import IntegrationHealth
+
+log = logging.getLogger(__name__)
+
+API = "https://api.telegram.org"
+
+COMMANDS = [
+    ("menu", "القائمة الرئيسية"),
+    ("status", "الحالة والرصيد"),
+    ("positions", "الصفقات المفتوحة"),
+    ("trades", "آخر الصفقات المقفولة"),
+    ("demo", "نتيجة الديمو"),
+    ("demo_start", "ابدأ ديمو: /demo_start 300 6"),
+    ("demo_stop", "أنهِ الديمو الآن"),
+    ("snipe", "استراتيجية انتش واجري"),
+    ("standard", "الاستراتيجية العادية"),
+    ("pause", "إيقاف البحث عن عملات"),
+    ("scan_on", "تشغيل البحث عن عملات"),
+    ("log", "آخر قرارات البوت"),
+    ("close", "اقفل صفقة: /close 12"),
+    ("kill", "إيقاف طوارئ وقفل كل الصفقات"),
+    ("resume", "استئناف التداول بعد الإيقاف"),
+    ("help", "شرح الأوامر"),
+]
+
+
+def _e(v: Any) -> str:
+    return html.escape(str(v), quote=False)
+
+
+def _usd(v: float | None) -> str:
+    if v is None:
+        return "n/a"
+    sign = "-" if v < 0 else ""
+    return f"{sign}${abs(v):,.2f}"
+
+
+def _signed(v: float | None) -> str:
+    if v is None:
+        return "n/a"
+    return ("+" if v >= 0 else "-") + f"${abs(v):,.2f}"
+
+
+def _pct(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:+.1f}%"
+
+
+def _ago(dt: datetime | None, now: datetime) -> str:
+    if dt is None:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    m = (now - dt).total_seconds() / 60
+    return f"{m:.0f}m" if m < 120 else f"{m / 60:.1f}h"
+
+
+def parse_chat_ids(raw: str) -> set[int]:
+    out: set[int] = set()
+    for part in (raw or "").replace(";", ",").split(","):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            out.add(int(part))
+    return out
+
+
+class TelegramBot:
+    def __init__(self, token: str, allowed_chat_ids: set[int], supervisor: Supervisor, health: IntegrationHealth | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None, poll_timeout: int = 25) -> None:
+        self._token = token
+        self.allowed = allowed_chat_ids
+        self.sup = supervisor
+        self.health = health
+        self.poll_timeout = poll_timeout
+        self.client = httpx.AsyncClient(base_url=f"{API}/bot{token}/", timeout=poll_timeout + 15, transport=transport)
+        self.queue: asyncio.Queue[str] = asyncio.Queue(maxsize=200)
+        self.offset = 0
+        self._tasks: list[asyncio.Task] = []
+        self.bot_username: str | None = None
+
+    # ------------------------------------------------------------------ plumbing
+    def _clean(self, msg: str) -> str:
+        return msg.replace(self._token, "<token>") if self._token else msg
+
+    async def call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
+        r = await self.client.post(method, json=payload or {})
+        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if r.status_code != 200 or not body.get("ok"):
+            raise RuntimeError(f"telegram {method} failed: HTTP {r.status_code} {self._clean(str(body.get('description') or ''))[:200]}")
+        if self.health is not None:
+            self.health.ok(0)
+        return body.get("result")
+
+    async def send(self, chat_id: int, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": True}
+        if keyboard:
+            payload["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in keyboard]}
+        await self.call("sendMessage", payload)
+
+    def notify(self, text: str) -> None:
+        """Queue an alert for every allowed chat. Never blocks or raises."""
+        if not self.allowed:
+            return
+        with contextlib.suppress(asyncio.QueueFull):
+            self.queue.put_nowait(text)
+
+    def start(self) -> None:
+        self._tasks = [asyncio.create_task(self._poll_loop()), asyncio.create_task(self._send_loop())]
+
+    async def stop(self) -> None:
+        for t in self._tasks:
+            t.cancel()
+        for t in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        self._tasks = []
+        await self.client.aclose()
+
+    async def setup(self) -> None:
+        me = await self.call("getMe")
+        self.bot_username = me.get("username")
+        await self.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]})
+        await self.call("deleteWebhook", {"drop_pending_updates": False})
+
+    async def _poll_loop(self) -> None:
+        backoff = 1.0
+        ready = False
+        while True:
+            try:
+                if not ready:
+                    await self.setup()
+                    ready = True
+                    log.info("telegram bot @%s ready, %d allowed chat(s)", self.bot_username, len(self.allowed))
+                    for cid in self.allowed:
+                        with contextlib.suppress(Exception):
+                            await self.send(cid, "🤖 <b>GROK BOT</b> شغال. اكتب /menu للتحكم.", self.menu_keyboard())
+                updates = await self.call("getUpdates", {"offset": self.offset, "timeout": self.poll_timeout,
+                                                         "allowed_updates": ["message", "callback_query"]})
+                for u in updates or []:
+                    self.offset = max(self.offset, int(u["update_id"]) + 1)
+                    try:
+                        await self.handle_update(u)
+                    except Exception as e:  # one bad update must not stop the bot
+                        log.warning("telegram update failed: %s", self._clean(f"{type(e).__name__}: {e}"))
+                backoff = 1.0
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if self.health is not None:
+                    self.health.fail(self._clean(f"{type(e).__name__}: {e}")[:200])
+                log.warning("telegram polling error: %s", self._clean(f"{type(e).__name__}: {e}"))
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60)
+
+    async def _send_loop(self) -> None:
+        while True:
+            text = await self.queue.get()
+            for cid in self.allowed:
+                for attempt in range(3):
+                    try:
+                        await self.send(cid, text)
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        log.warning("telegram alert failed: %s", self._clean(str(e)))
+                        await asyncio.sleep(2 * (attempt + 1))
+
+    # ------------------------------------------------------------------ routing
+    def menu_keyboard(self) -> list[list[tuple[str, str]]]:
+        st = self.sup.status()
+        snipe = st.get("strategy") == Strategy.SNIPE.value
+        demo = st.get("demo") or {}
+        demo_running = demo.get("phase") in ("RUNNING", "ENDING")
+        return [
+            [("📊 الحالة", "status"), ("📈 المفتوح", "positions"), ("🧾 آخر الصفقات", "trades")],
+            [("🎮 الديمو", "demo"), ("⏹ أنهِ الديمو", "demo_stop") if demo_running else ("▶️ ديمو $300 / 6 ساعات", "demo_start:300:6")],
+            [("🎯 Snipe ✅" if snipe else "🎯 Snipe", "snipe"), ("🛡 Standard ✅" if not snipe else "🛡 Standard", "standard")],
+            [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
+            [("🛑 إيقاف طوارئ", "kill")],
+        ]
+
+    async def handle_update(self, u: dict[str, Any]) -> None:
+        if "callback_query" in u:
+            cq = u["callback_query"]
+            chat_id = int(((cq.get("message") or {}).get("chat") or {}).get("id", 0))
+            with contextlib.suppress(Exception):
+                await self.call("answerCallbackQuery", {"callback_query_id": cq["id"]})
+            if chat_id not in self.allowed:
+                return
+            data = str(cq.get("data") or "")
+            cmd, *args = data.split(":")
+            await self.dispatch(chat_id, cmd, args)
+            return
+        msg = u.get("message") or {}
+        chat_id = int((msg.get("chat") or {}).get("id", 0))
+        text = (msg.get("text") or "").strip()
+        if not chat_id or not text:
+            return
+        if chat_id not in self.allowed:
+            await self.send(chat_id, f"Chat ID بتاعك: <code>{chat_id}</code>\n"
+                                     "ضيفه في <code>TELEGRAM_ALLOWED_CHAT_IDS</code> في ملف <code>backend/.env</code> وأعد تشغيل البوت.")
+            return
+        if not text.startswith("/"):
+            await self.dispatch(chat_id, "menu", [])
+            return
+        parts = text.split()
+        cmd = parts[0][1:].split("@")[0].lower()
+        await self.dispatch(chat_id, cmd, parts[1:])
+
+    async def dispatch(self, chat_id: int, cmd: str, args: list[str]) -> None:
+        handlers = {
+            "start": self.cmd_menu, "menu": self.cmd_menu, "help": self.cmd_help, "status": self.cmd_status,
+            "positions": self.cmd_positions, "trades": self.cmd_trades, "demo": self.cmd_demo, "demo_start": self.cmd_demo_start,
+            "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
+            "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "kill": self.cmd_kill,
+            "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume,
+        }
+        h = handlers.get(cmd)
+        if h is None:
+            await self.send(chat_id, "أمر مش معروف. اكتب /help", self.menu_keyboard())
+            return
+        try:
+            await h(chat_id, args)
+        except ValueError as e:
+            await self.send(chat_id, f"⚠️ {_e(e)}")
+        except Exception as e:
+            log.exception("telegram command %s failed", cmd)
+            await self.send(chat_id, f"⚠️ حصل خطأ: {_e(type(e).__name__)}")
+
+    # ------------------------------------------------------------------ commands
+    async def cmd_menu(self, chat_id: int, _: list[str]) -> None:
+        st = self.sup.status()
+        await self.send(chat_id, f"🤖 <b>GROK BOT</b> · {_e(st['mode'])} · {_e(st.get('strategy'))}\nاختار من القائمة:", self.menu_keyboard())
+
+    async def cmd_help(self, chat_id: int, _: list[str]) -> None:
+        lines = ["<b>الأوامر</b>"] + [f"/{c} — {_e(d)}" for c, d in COMMANDS]
+        lines.append("\nالبوت ده مش بيقدر يشغّل التداول بفلوس حقيقية (LIVE). ده من الداشبورد بس.")
+        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+
+    async def status_text(self) -> str:
+        sup = self.sup
+        st = sup.status()
+        mode = (sup.execution_broker() or sup.svc.paper_broker).mode
+        pf, extra = await sup._portfolio(mode)
+        state = "🛑 HALTED: " + _e(st["halt_reason"]) if st["halted"] else ("⏸ البحث متوقف" if st.get("scan_paused") else "🟢 شغال")
+        lines = [
+            f"<b>الحالة</b>: {state}",
+            f"الوضع: <b>{_e(st['mode'])}</b> · الاستراتيجية: <b>{_e(st.get('strategy'))}</b>",
+            f"الرصيد: <b>{_usd(pf.equity_usd)}</b> (كاش {_usd(pf.cash_usd)} · في صفقات {_usd(pf.exposure_usd)})",
+            f"ربح/خسارة مفتوحة: {_signed(extra['unrealized_pnl_usd'])} · اليوم المقفول: {_signed(extra['realized_today_usd'])}",
+            f"صفقات مفتوحة: {pf.open_positions} · صفقات النهارده: {pf.trades_today}",
+            f"آخر مسح: {_ago(datetime.fromisoformat(st['last_scan_at']), datetime.now(UTC)) if st.get('last_scan_at') else '—'} · عدد المسحات: {st['scan_count']}",
+        ]
+        d = st.get("demo")
+        if d:
+            lines.append(f"الديمو: {_e(d['phase'])} · بدأ بـ {_usd(d['starting_balance_usd'])} لمدة {d['hours']:g} ساعة")
+        return "\n".join(lines)
+
+    async def cmd_status(self, chat_id: int, _: list[str]) -> None:
+        await self.send(chat_id, await self.status_text(), self.menu_keyboard())
+
+    async def cmd_positions(self, chat_id: int, _: list[str]) -> None:
+        now = datetime.now(UTC)
+        async with self.sup.svc.db.session() as s:
+            rows = list((await s.execute(select(Position).where(Position.status.in_(("OPEN", "CLOSING"))).order_by(Position.created_at))).scalars())
+        if not rows:
+            await self.send(chat_id, "مفيش صفقات مفتوحة دلوقتي.", self.menu_keyboard())
+            return
+        lines = ["<b>الصفقات المفتوحة</b>"]
+        for p in rows:
+            last = p.last_price_usd or p.entry_price_usd
+            pnl_pct = (last / p.entry_price_usd - 1) * 100 if p.entry_price_usd else None
+            value = int(p.qty_raw) / 10**p.decimals * last
+            lines.append(f"#{p.id} <b>{_e(p.token.symbol or p.token.mint[:6])}</b> [{_e(p.strategy)}] {_pct(pnl_pct)} "
+                         f"({_signed(value - p.cost_usd)}) · حجم {_usd(p.cost_usd)} · من {_ago(p.created_at, now)}"
+                         f"{' · trailing' if p.trailing_active else ''}")
+        lines.append("\nلقفل صفقة: /close رقمها")
+        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+
+    async def cmd_trades(self, chat_id: int, _: list[str]) -> None:
+        async with self.sup.svc.db.session() as s:
+            rows = list((await s.execute(select(Position).where(Position.status == "CLOSED")
+                                         .order_by(Position.closed_at.desc()).limit(12))).scalars())
+        if not rows:
+            await self.send(chat_id, "لسه مفيش صفقات مقفولة.", self.menu_keyboard())
+            return
+        lines = ["<b>آخر الصفقات</b>"]
+        for p in rows:
+            pnl = p.realized_pnl_usd or 0.0
+            pct = pnl / p.cost_usd * 100 if p.cost_usd else None
+            icon = "🟢" if pnl > 0 else "🔴"
+            lines.append(f"{icon} <b>{_e(p.token.symbol or p.token.mint[:6])}</b> {_signed(pnl)} ({_pct(pct)}) · {_e(p.exit_reason)} · {_e(p.mode)}")
+        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+
+    def demo_text(self, rep: dict[str, Any]) -> str:
+        d = rep.get("demo")
+        if not d:
+            return "مفيش ديمو. ابدأ واحد: /demo_start 300 6"
+        m = rep["metrics"]
+        now = datetime.now(UTC)
+        ends = datetime.fromisoformat(d["ends_at"])
+        left = "خلص" if d["phase"] == "FINISHED" else (f"باقي {max(0, (ends - now).total_seconds()) / 60:.0f} دقيقة")
+        wr = f"{m['win_rate'] * 100:.0f}%" if m.get("win_rate") is not None else "—"
+        f = rep["funnel"]
+        lines = [
+            f"<b>الديمو</b> · {_e(d['phase'])} · {left}",
+            f"البداية {_usd(d['starting_balance_usd'])} ← الآن <b>{_usd(rep['equity_usd'])}</b> ({_signed(rep['pnl_usd'])}, {rep['pnl_pct']:+.2f}%)",
+            f"صفقات مقفولة: {m['total_trades']} · كسب {m['wins']} / خسارة {m['losses']} · نسبة الكسب {wr}",
+            f"مفتوح: {rep['open_positions']} ({_signed(rep['unrealized_pnl_usd'])}) · رسوم {_usd(m['total_fees_usd'])}",
+            f"اتفحص {f['checked']} عملة · عدّى الفلتر {f['filter'].get('PASS', 0)} (الـ Snipe بيحكم بقواعده) · اتفتح {f['entries']} صفقة",
+        ]
+        if m.get("best_trade"):
+            lines.append(f"أحسن: {_e(m['best_trade']['symbol'])} {_signed(m['best_trade']['pnl_usd'])} · أسوأ: "
+                         f"{_e(m['worst_trade']['symbol'])} {_signed(m['worst_trade']['pnl_usd'])}")
+        if rep.get("halted"):
+            lines.append(f"🛑 التداول متوقف: {_e(rep['halt_reason'])}")
+        return "\n".join(lines)
+
+    async def cmd_demo(self, chat_id: int, _: list[str]) -> None:
+        await self.send(chat_id, self.demo_text(await self.sup.demo_report()), self.menu_keyboard())
+
+    async def cmd_demo_start(self, chat_id: int, args: list[str]) -> None:
+        try:
+            balance = float(args[0]) if args else 300.0
+            hours = float(args[1]) if len(args) > 1 else 6.0
+        except ValueError:
+            raise ValueError("الصيغة: /demo_start 300 6  (الرصيد بالدولار، والمدة بالساعات)") from None
+        await self.sup.start_demo(balance, hours, actor="TELEGRAM")
+        await self.send(chat_id, f"✅ بدأ ديمو بـ {_usd(balance)} لمدة {hours:g} ساعة (PAPER · {_e(str(self.sup.cfg.strategy))}).\n"
+                                 "هبعتلك كل صفقة تتفتح أو تتقفل، والنتيجة في الآخر.", self.menu_keyboard())
+
+    async def cmd_demo_stop(self, chat_id: int, _: list[str]) -> None:
+        await self.sup.stop_demo(actor="TELEGRAM")
+        await self.send(chat_id, self.demo_text(await self.sup.demo_report()), self.menu_keyboard())
+
+    async def _set_strategy(self, chat_id: int, strategy: Strategy) -> None:
+        await self.sup.svc.config.update_trading({"strategy": strategy.value}, "TELEGRAM")
+        await self.sup.svc.logger.log("WARNING", "SUPERVISOR", "config_updated", f"Strategy set to {strategy.value} from Telegram")
+        note = ("🎯 <b>SNIPE</b>: عملات حقيقية بس، دخول بإشارة شارت + زخم شراء، ربح سريع وخروج، ويرجع يدخل لو ظهرت فرصة جديدة."
+                if strategy == Strategy.SNIPE else "🛡 <b>STANDARD</b>: فلتر أمان كامل وسكور 80+ قبل أي دخول.")
+        await self.send(chat_id, note + "\nالصفقات المفتوحة بتكمّل بقواعدها.", self.menu_keyboard())
+
+    async def cmd_snipe(self, chat_id: int, _: list[str]) -> None:
+        await self._set_strategy(chat_id, Strategy.SNIPE)
+
+    async def cmd_standard(self, chat_id: int, _: list[str]) -> None:
+        await self._set_strategy(chat_id, Strategy.STANDARD)
+
+    async def cmd_pause(self, chat_id: int, _: list[str]) -> None:
+        await self.sup.pause_scan()
+        await self.send(chat_id, "⏸ البحث عن عملات جديدة وقف. الصفقات المفتوحة لسه بتتراقب (stop / take profit).", self.menu_keyboard())
+
+    async def cmd_scan_on(self, chat_id: int, _: list[str]) -> None:
+        await self.sup.resume_scan()
+        await self.send(chat_id, "▶️ البحث عن عملات اشتغل.", self.menu_keyboard())
+
+    async def cmd_log(self, chat_id: int, _: list[str]) -> None:
+        events = ("snipe_signal", "snipe_no_signal", "snipe_reject", "position_opened", "position_closed", "trade_rejected",
+                  "token_reject", "token_review", "token_pass", "snipe_pass")
+        async with self.sup.svc.db.session() as s:
+            rows = list((await s.execute(select(SystemLog).where(SystemLog.event.in_(events))
+                                         .order_by(SystemLog.id.desc()).limit(10))).scalars())
+        if not rows:
+            await self.send(chat_id, "لسه مفيش قرارات.", self.menu_keyboard())
+            return
+        lines = ["<b>آخر القرارات</b>"] + [f"• {_e(r.message[:220])}" for r in reversed(rows)]
+        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+
+    async def cmd_close(self, chat_id: int, args: list[str]) -> None:
+        if not args or not args[0].isdigit():
+            raise ValueError("الصيغة: /close رقم_الصفقة (شوف الأرقام في /positions)")
+        ok = await self.sup.close_position(int(args[0]), "MANUAL")
+        await self.send(chat_id, "✅ اتقفلت." if ok else "⚠️ مقدرتش أقفلها (مش مفتوحة أو البيع فشل، هيتعاد المحاولة).", self.menu_keyboard())
+
+    async def cmd_kill(self, chat_id: int, _: list[str]) -> None:
+        await self.send(chat_id, "🛑 متأكد؟ ده هيوقف أي دخول جديد ويقفل <b>كل</b> الصفقات المفتوحة بسعر السوق.",
+                        [[("أيوه، وقّف كل حاجة", "kill_yes"), ("لأ", "menu")]])
+
+    async def cmd_kill_yes(self, chat_id: int, _: list[str]) -> None:
+        res = await self.sup.kill_switch("emergency stop from Telegram", actor="TELEGRAM", emergency=True)
+        await self.send(chat_id, f"🛑 التداول متوقف. اتقفل {res.get('closed_positions', 0)} صفقة. للرجوع: /resume", self.menu_keyboard())
+
+    async def cmd_resume(self, chat_id: int, _: list[str]) -> None:
+        await self.sup.resume(actor="TELEGRAM")
+        await self.send(chat_id, "✅ التداول رجع يشتغل.", self.menu_keyboard())

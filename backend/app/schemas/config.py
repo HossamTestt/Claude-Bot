@@ -94,9 +94,11 @@ class TradingConfig(BaseModel):
     scalp_max_reentries: int = Field(3, ge=1, le=20)
     scalp_reentry_cooldown_minutes: float = Field(1.0, ge=0.0, le=60.0)
     # --- SNIPE strategy ("snatch & run") ---
-    # Ignores score, holder concentration, LP lock and token age. It only refuses tokens it could
-    # not get OUT of (freeze authority, sell tax, restrictive Token-2022, rugged, honeypot-like flow,
-    # too little liquidity) and enters on live 5-minute buy momentum, aiming for a small quick gain.
+    # Skips the slow STANDARD score/LP-lock rules, but only trades a REAL token: one it can exit
+    # (no freeze authority, sell tax, restrictive Token-2022, rug flag or honeypot flow) with real
+    # two-sided trading (enough transactions, real sellers, volume not wash-traded, real holders).
+    # Entry needs live buy pressure AND a technical setup (RSI, EMA trend, support/resistance room).
+    # Takes a small quick profit, then may re-enter the same token on a new setup.
     strategy: Strategy = Strategy.STANDARD
     snipe_position_pct: float = Field(5.0, gt=0, le=100)
     snipe_max_position_usd: float = Field(50, gt=0)
@@ -107,13 +109,34 @@ class TradingConfig(BaseModel):
     snipe_trailing_activation_pct: float = Field(5.0, gt=0, le=1000)
     snipe_trailing_distance_pct: float = Field(3.0, gt=0, le=90)
     snipe_max_hold_minutes: float = Field(10, gt=0)
-    snipe_min_liquidity_usd: float = Field(5_000, ge=0)
+    snipe_min_liquidity_usd: float = Field(10_000, ge=0)
+    # "is it a real token with real trading?"
+    snipe_min_age_minutes: float = Field(5, ge=0)
+    snipe_min_txns_h1: int = Field(150, ge=0)
+    snipe_min_volume_h1_usd: float = Field(15_000, ge=0)
+    snipe_min_sell_share_pct: float = Field(25, ge=0, le=50)  # sells as % of 1h txns: real two-way trading
+    snipe_max_turnover_h1: float = Field(15, gt=0)  # 1h volume / liquidity above this = wash-trading suspicion
+    snipe_max_avg_trade_usd: float = Field(2_500, gt=0)  # a few huge "trades" faking volume
+    snipe_min_holders: int = Field(150, ge=0)
+    snipe_require_holder_data: bool = True
+    snipe_max_top10_holder_pct: float = Field(50, ge=0, le=100)
+    snipe_max_single_holder_pct: float = Field(20, ge=0, le=100)
+    snipe_reject_mint_authority: bool = True
+    # entry: order flow + technical setup
     snipe_min_buys_m5: int = Field(15, ge=1)
     snipe_min_buy_ratio: float = Field(1.3, ge=1.0, le=20.0)
     snipe_min_m5_change_pct: float = Field(1.0, ge=-50, le=500)
     snipe_max_m5_change_pct: float = Field(30.0, ge=0, le=1000)  # don't buy the top of a vertical candle
+    snipe_require_ta: bool = True
+    snipe_min_ta_score: float = Field(60, ge=0, le=100)
+    snipe_max_rsi: float = Field(72, ge=1, le=100)
+    snipe_min_room_to_resistance_pct: float = Field(6.0, ge=0, le=500)
+    # re-entry discipline
     snipe_recheck_minutes: float = Field(2.0, ge=0.5, le=120)
-    snipe_cooldown_minutes: float = Field(5.0, ge=0, le=1440)
+    snipe_cooldown_minutes: float = Field(5.0, ge=0, le=1440)  # after a winning trade on the token
+    snipe_loss_cooldown_minutes: float = Field(30.0, ge=0, le=1440)  # after a losing trade on the token
+    snipe_max_trades_per_token: int = Field(4, ge=1, le=50)  # within snipe_token_window_hours
+    snipe_token_window_hours: float = Field(6.0, gt=0, le=72)
     snipe_max_consecutive_losses: int = Field(6, ge=1)
     snipe_max_daily_drawdown_pct: float = Field(15.0, gt=0, le=100)
 
@@ -161,7 +184,8 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None) 
             "stop_loss_pct": cfg.snipe_stop_loss_pct, "take_profit_pct": cfg.snipe_take_profit_pct,
             "trailing_activation_pct": cfg.snipe_trailing_activation_pct, "trailing_distance_pct": cfg.snipe_trailing_distance_pct,
             "max_hold_minutes": cfg.snipe_max_hold_minutes, "min_liquidity_usd": cfg.snipe_min_liquidity_usd,
-            "cooldown_minutes": cfg.snipe_cooldown_minutes, "reprocess_minutes": cfg.snipe_recheck_minutes,
+            "cooldown_minutes": 0.0,  # SNIPE re-entry is governed by snipe_reentry_block (win/loss cooldowns, per-token cap)
+            "reprocess_minutes": cfg.snipe_recheck_minutes,
             "max_consecutive_losses": cfg.snipe_max_consecutive_losses, "max_daily_drawdown_pct": cfg.snipe_max_daily_drawdown_pct,
         }
     return {

@@ -48,15 +48,34 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
     { key: "snipe_trailing_activation_pct", label: "Trailing activation %", step: 0.5 },
     { key: "snipe_trailing_distance_pct", label: "Trailing distance %", step: 0.5 },
     { key: "snipe_max_hold_minutes", label: "Max hold (min)", step: 1 },
-    { key: "snipe_min_liquidity_usd", label: "Min liquidity $" },
-    { key: "snipe_min_buys_m5", label: "Min 5m buys" },
-    { key: "snipe_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
-    { key: "snipe_min_m5_change_pct", label: "Min 5m price change %", step: 0.5 },
-    { key: "snipe_max_m5_change_pct", label: "Max 5m price change %", step: 1 },
-    { key: "snipe_recheck_minutes", label: "Re-check token every (min)", step: 0.5 },
-    { key: "snipe_cooldown_minutes", label: "Re-entry cooldown (min)", step: 1 },
     { key: "snipe_max_consecutive_losses", label: "Halt after N losses in a row" },
     { key: "snipe_max_daily_drawdown_pct", label: "Halt at daily drawdown %", step: 0.5 },
+  ] },
+  { title: "Snipe · real token checks", fields: [
+    { key: "snipe_min_liquidity_usd", label: "Min liquidity $" },
+    { key: "snipe_min_age_minutes", label: "Min pair age (min)" },
+    { key: "snipe_min_txns_h1", label: "Min txns / 1h" },
+    { key: "snipe_min_volume_h1_usd", label: "Min 1h volume $" },
+    { key: "snipe_min_sell_share_pct", label: "Min sellers % of txns", step: 1 },
+    { key: "snipe_max_turnover_h1", label: "Max 1h volume ÷ liquidity", step: 1 },
+    { key: "snipe_max_avg_trade_usd", label: "Max avg trade $" },
+    { key: "snipe_min_holders", label: "Min holders" },
+    { key: "snipe_max_top10_holder_pct", label: "Max top-10 holders %" },
+    { key: "snipe_max_single_holder_pct", label: "Max single holder %" },
+  ] },
+  { title: "Snipe · entry & re-entry", fields: [
+    { key: "snipe_min_buys_m5", label: "Min 5m buys" },
+    { key: "snipe_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
+    { key: "snipe_min_m5_change_pct", label: "Min 5m change % (momentum)", step: 0.5 },
+    { key: "snipe_max_m5_change_pct", label: "Max 5m change % (skip tops)", step: 1 },
+    { key: "snipe_min_ta_score", label: "Min chart score", hint: "0–100" },
+    { key: "snipe_max_rsi", label: "Max RSI" },
+    { key: "snipe_min_room_to_resistance_pct", label: "Min room to resistance %", step: 0.5 },
+    { key: "snipe_recheck_minutes", label: "Re-check token every (min)", step: 0.5 },
+    { key: "snipe_cooldown_minutes", label: "Wait after a win (min)", step: 1 },
+    { key: "snipe_loss_cooldown_minutes", label: "Wait after a loss (min)", step: 1 },
+    { key: "snipe_max_trades_per_token", label: "Max trades per token" },
+    { key: "snipe_token_window_hours", label: "…within (hours)", step: 0.5 },
   ] },
   { title: "Risk limits", fields: [
     { key: "max_open_positions", label: "Max open positions" },
@@ -225,7 +244,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             ))}
             <span className="text-[10px] text-slate-500">
               {cfg.strategy === "SNIPE"
-                ? "Buys any token with live 5m buy momentum, ignoring score/holders/LP/age. Only skips tokens it may not be able to sell. Small size, quick take-profit, short max hold."
+                ? "Real tokens only (real buyers AND sellers, real holders, no wash volume, exit possible). Enters on buy pressure + a chart setup (trend or support bounce, RSI not overbought, room to resistance), takes a quick profit, and may re-enter on a new setup."
                 : "Full security filter + score threshold before any entry."}
             </span>
           </div>

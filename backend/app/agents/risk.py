@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from app.agents.base import BaseAgent
 from app.schemas.agents import AnalysisReport, Candidate, RiskDecision, RiskDecisionStatus, SecurityReport, Tier, Verdict
@@ -54,8 +55,54 @@ def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig
     return out
 
 
-def snipe_momentum(cand: Candidate, cfg: TradingConfig) -> tuple[bool, str]:
-    """Live 5-minute buy momentum: enough buys, buyers outnumber sellers, price rising but not vertical."""
+def snipe_realness_issues(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
+    """Is this a real token with real two-sided trading (not a fresh rug, not wash-traded volume)?"""
+    f = sec.verified_facts or {}
+    m = cand.market
+    out: list[str] = []
+    age = cand.age_minutes
+    if age is None:
+        out.append("pair age unknown")
+    elif age < cfg.snipe_min_age_minutes:
+        out.append(f"pair only {age:.0f} min old (< {cfg.snipe_min_age_minutes:.0f})")
+    if cfg.snipe_reject_mint_authority and f.get("mint_authority"):
+        out.append("mint authority active (supply can be inflated)")
+    buys, sells, vol = m.buys_h1, m.sells_h1, m.volume_h1
+    if buys is None or sells is None or vol is None:
+        out.append("1h buys/sells/volume unavailable")
+    else:
+        txns = buys + sells
+        if txns < cfg.snipe_min_txns_h1:
+            out.append(f"only {txns} txns in 1h (< {cfg.snipe_min_txns_h1})")
+        if txns and sells / txns * 100 < cfg.snipe_min_sell_share_pct:
+            out.append(f"sellers only {sells / txns * 100:.0f}% of 1h txns (< {cfg.snipe_min_sell_share_pct:.0f}%): one-sided flow")
+        if vol < cfg.snipe_min_volume_h1_usd:
+            out.append(f"1h volume ${vol:,.0f} < ${cfg.snipe_min_volume_h1_usd:,.0f}")
+        if txns and vol / txns > cfg.snipe_max_avg_trade_usd:
+            out.append(f"avg trade ${vol / txns:,.0f} > ${cfg.snipe_max_avg_trade_usd:,.0f} (few large trades faking volume)")
+        if m.liquidity_usd and vol / m.liquidity_usd > cfg.snipe_max_turnover_h1:
+            out.append(f"1h volume is {vol / m.liquidity_usd:.0f}x liquidity (> {cfg.snipe_max_turnover_h1:.0f}x): wash-trading suspicion")
+    holders = sec.holder_count
+    top10 = sec.top10_holder_pct
+    top1 = f.get("top1_holder_pct_ex_pools")
+    if holders is None or top10 is None:
+        if cfg.snipe_require_holder_data:
+            out.append("holder data unavailable (cannot verify real holders)")
+    else:
+        if holders < cfg.snipe_min_holders:
+            out.append(f"only {holders} holders (< {cfg.snipe_min_holders})")
+        if top10 > cfg.snipe_max_top10_holder_pct:
+            out.append(f"top-10 holders own {top10:.0f}% (> {cfg.snipe_max_top10_holder_pct:.0f}%)")
+        if top1 is not None and top1 > cfg.snipe_max_single_holder_pct:
+            out.append(f"largest holder owns {top1:.0f}% (> {cfg.snipe_max_single_holder_pct:.0f}%)")
+    return out
+
+
+def snipe_entry_signal(cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] | None) -> tuple[bool, str]:
+    """Entry = live buy pressure + a technical setup with room to the take-profit.
+
+    Two setups are accepted: MOMENTUM (price rising, EMA9 > EMA21 trend, RSI not overbought) and
+    BOUNCE (green candle off a nearby support with buyers stepping in)."""
     m = cand.market
     buys, sells, chg = m.buys_m5, m.sells_m5, m.price_change_m5
     if buys is None or sells is None or chg is None:
@@ -64,11 +111,49 @@ def snipe_momentum(cand: Candidate, cfg: TradingConfig) -> tuple[bool, str]:
         return False, f"only {buys} buys in 5m (< {cfg.snipe_min_buys_m5})"
     if buys < cfg.snipe_min_buy_ratio * max(sells, 1):
         return False, f"buys/sells {buys}/{sells} below {cfg.snipe_min_buy_ratio:.2f}x"
-    if chg < cfg.snipe_min_m5_change_pct:
-        return False, f"5m change {chg:+.1f}% < {cfg.snipe_min_m5_change_pct:+.1f}%"
     if chg > cfg.snipe_max_m5_change_pct:
         return False, f"5m change {chg:+.1f}% > {cfg.snipe_max_m5_change_pct:.0f}% (too vertical, likely the top)"
-    return True, f"momentum: {buys} buys vs {sells} sells in 5m, price {chg:+.1f}%"
+    flow = f"{buys} buys vs {sells} sells in 5m, price {chg:+.1f}%"
+    if not cfg.snipe_require_ta:
+        if chg < cfg.snipe_min_m5_change_pct:
+            return False, f"5m change {chg:+.1f}% < {cfg.snipe_min_m5_change_pct:+.1f}%"
+        return True, f"MOMENTUM: {flow}"
+    if not ta or ta.get("signal") == "INSUFFICIENT_DATA":
+        return False, "no chart history yet (needs ≥ 5 one-minute candles)"
+    signal = ta.get("signal")
+    rsi = ta.get("rsi_14")
+    score = float(ta.get("bounce_score") or 0)
+    room = ta.get("dist_to_resistance_pct")
+    tech = f"TA {signal} {score:.0f}/100, RSI {rsi if rsi is not None else 'n/a'}"
+    if signal in ("AT_RESISTANCE", "DOWNTREND"):
+        return False, f"{tech}: no setup"
+    if rsi is not None and rsi > cfg.snipe_max_rsi:
+        return False, f"{tech}: RSI > {cfg.snipe_max_rsi:.0f} (overbought)"
+    if score < cfg.snipe_min_ta_score:
+        return False, f"{tech}: score < {cfg.snipe_min_ta_score:.0f}"
+    if room is not None and room < cfg.snipe_min_room_to_resistance_pct:
+        return False, f"{tech}: resistance only {room:.1f}% away (< {cfg.snipe_min_room_to_resistance_pct:.1f}% room)"
+    if signal == "BULLISH_BOUNCE":
+        return True, f"BOUNCE: {flow}; {tech}"
+    ema9, ema21 = ta.get("ema_9"), ta.get("ema_21")
+    if chg < cfg.snipe_min_m5_change_pct:
+        return False, f"{tech}: 5m change {chg:+.1f}% < {cfg.snipe_min_m5_change_pct:+.1f}% and no bounce setup"
+    if ema9 is not None and ema21 is not None and ema9 <= ema21:
+        return False, f"{tech}: EMA9 ≤ EMA21, no uptrend"
+    return True, f"MOMENTUM: {flow}; {tech}"
+
+
+def snipe_reentry_block(history: list[tuple[datetime, float]], cfg: TradingConfig, now: datetime) -> str | None:
+    """history = (closed_at, realized_pnl) of this token's SNIPE trades in the window, newest first."""
+    if len(history) >= cfg.snipe_max_trades_per_token:
+        return f"already {len(history)} trades on this token in {cfg.snipe_token_window_hours:g}h (max {cfg.snipe_max_trades_per_token})"
+    if history:
+        closed_at, pnl = history[0]
+        mins = (now - closed_at).total_seconds() / 60
+        wait = cfg.snipe_loss_cooldown_minutes if pnl <= 0 else cfg.snipe_cooldown_minutes
+        if mins < wait:
+            return f"last trade {'lost' if pnl <= 0 else 'won'} {mins:.0f} min ago, cooldown {wait:g} min"
+    return None
 
 
 @dataclass
@@ -128,7 +213,8 @@ class RiskManager(BaseAgent):
 
     # ---------------- entry approval ----------------
     def approve_entry(self, cand: Candidate, sec: SecurityReport, ana: AnalysisReport, pf: PortfolioState,
-                      cfg: TradingConfig, *, price_impact_pct: float | None = None, now: datetime | None = None) -> RiskDecision:
+                      cfg: TradingConfig, *, price_impact_pct: float | None = None, now: datetime | None = None,
+                      ta: dict[str, Any] | None = None) -> RiskDecision:
         now = now or datetime.now(UTC)
         reasons: list[str] = []
         checks: dict[str, object] = {}
@@ -143,12 +229,14 @@ class RiskManager(BaseAgent):
         check("circuit_breakers", breaker is None, breaker or "")
         snipe = cfg.strategy == Strategy.SNIPE
         sp = strategy_params(cfg)
-        checks["strategy"] = cfg.strategy.value
+        checks["strategy"] = str(cfg.strategy)
         if snipe:
             blockers = snipe_exit_blockers(cand, sec, cfg)
             check("exit_possible", not blockers, "Cannot safely exit: " + "; ".join(blockers))
-            mom_ok, mom_msg = snipe_momentum(cand, cfg)
-            check("momentum", mom_ok, f"No snipe momentum: {mom_msg}")
+            fake = snipe_realness_issues(cand, sec, cfg)
+            check("real_token", not fake, "Not a real-trading token: " + "; ".join(fake))
+            sig_ok, sig_msg = snipe_entry_signal(cand, cfg, ta)
+            check("entry_signal", sig_ok, f"No entry setup: {sig_msg}")
         else:
             check("security_pass", sec.verdict == Verdict.PASS, f"Security verdict {sec.verdict.value} (only PASS is tradeable)")
             check("score", ana.score >= cfg.min_score and ana.tier in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY),
@@ -199,7 +287,7 @@ class RiskManager(BaseAgent):
             checks=checks,
             stop_loss_price=price * (1 - sp["stop_loss_pct"] / 100) if price else None,
             take_profit_price=price * (1 + sp["take_profit_pct"] / 100) if price else None,
-            strategy=cfg.strategy.value,
+            strategy=str(cfg.strategy),
         )
 
     # ---------------- exits ----------------
