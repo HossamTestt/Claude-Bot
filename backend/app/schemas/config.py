@@ -15,6 +15,11 @@ class TradingMode(StrEnum):
     LIVE = "LIVE"
 
 
+class Strategy(StrEnum):
+    STANDARD = "STANDARD"  # full security filter + score threshold, slower swings
+    SNIPE = "SNIPE"  # "snatch & run": any token with live buy momentum, tiny quick profit, fast exit
+
+
 class EmergencyAction(StrEnum):
     CLOSE_ALL = "CLOSE_ALL"
     HOLD = "HOLD"  # halt new entries, keep monitoring stops on existing positions
@@ -88,6 +93,30 @@ class TradingConfig(BaseModel):
     scalp_min_buy_ratio: float = Field(1.25, ge=1.0, le=10.0)
     scalp_max_reentries: int = Field(3, ge=1, le=20)
     scalp_reentry_cooldown_minutes: float = Field(1.0, ge=0.0, le=60.0)
+    # --- SNIPE strategy ("snatch & run") ---
+    # Ignores score, holder concentration, LP lock and token age. It only refuses tokens it could
+    # not get OUT of (freeze authority, sell tax, restrictive Token-2022, rugged, honeypot-like flow,
+    # too little liquidity) and enters on live 5-minute buy momentum, aiming for a small quick gain.
+    strategy: Strategy = Strategy.STANDARD
+    snipe_position_pct: float = Field(5.0, gt=0, le=100)
+    snipe_max_position_usd: float = Field(50, gt=0)
+    snipe_max_open_positions: int = Field(5, ge=0, le=50)
+    snipe_max_exposure_pct: float = Field(30.0, gt=0, le=100)
+    snipe_take_profit_pct: float = Field(10.0, gt=0, le=1000)
+    snipe_stop_loss_pct: float = Field(6.0, gt=0, le=90)
+    snipe_trailing_activation_pct: float = Field(5.0, gt=0, le=1000)
+    snipe_trailing_distance_pct: float = Field(3.0, gt=0, le=90)
+    snipe_max_hold_minutes: float = Field(10, gt=0)
+    snipe_min_liquidity_usd: float = Field(5_000, ge=0)
+    snipe_min_buys_m5: int = Field(15, ge=1)
+    snipe_min_buy_ratio: float = Field(1.3, ge=1.0, le=20.0)
+    snipe_min_m5_change_pct: float = Field(1.0, ge=-50, le=500)
+    snipe_max_m5_change_pct: float = Field(30.0, ge=0, le=1000)  # don't buy the top of a vertical candle
+    snipe_recheck_minutes: float = Field(2.0, ge=0.5, le=120)
+    snipe_cooldown_minutes: float = Field(5.0, ge=0, le=1440)
+    snipe_max_consecutive_losses: int = Field(6, ge=1)
+    snipe_max_daily_drawdown_pct: float = Field(15.0, gt=0, le=100)
+
     emergency_action: EmergencyAction = EmergencyAction.CLOSE_ALL
     min_sol_reserve: float = Field(0.05, ge=0)  # live: keep for fees
 
@@ -111,6 +140,8 @@ class TradingConfig(BaseModel):
             raise ValueError("require watchlist_score <= min_score <= high_priority_score")
         if self.trailing_distance_pct >= self.trailing_activation_pct + 100:
             raise ValueError("trailing distance too large")
+        if self.snipe_min_m5_change_pct > self.snipe_max_m5_change_pct:
+            raise ValueError("require snipe_min_m5_change_pct <= snipe_max_m5_change_pct")
         return self
 
 
@@ -118,3 +149,27 @@ class ConfigPatch(BaseModel):
     """Partial update; nested dicts are merged."""
     model_config = ConfigDict(extra="forbid")
     values: dict
+
+
+def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None) -> dict[str, float]:
+    """Exit / sizing / breaker parameters for a strategy (positions keep the strategy they were opened with)."""
+    st = Strategy(strategy or cfg.strategy)
+    if st == Strategy.SNIPE:
+        return {
+            "position_pct": cfg.snipe_position_pct, "max_position_usd": cfg.snipe_max_position_usd,
+            "max_open_positions": cfg.snipe_max_open_positions, "max_exposure_pct": cfg.snipe_max_exposure_pct,
+            "stop_loss_pct": cfg.snipe_stop_loss_pct, "take_profit_pct": cfg.snipe_take_profit_pct,
+            "trailing_activation_pct": cfg.snipe_trailing_activation_pct, "trailing_distance_pct": cfg.snipe_trailing_distance_pct,
+            "max_hold_minutes": cfg.snipe_max_hold_minutes, "min_liquidity_usd": cfg.snipe_min_liquidity_usd,
+            "cooldown_minutes": cfg.snipe_cooldown_minutes, "reprocess_minutes": cfg.snipe_recheck_minutes,
+            "max_consecutive_losses": cfg.snipe_max_consecutive_losses, "max_daily_drawdown_pct": cfg.snipe_max_daily_drawdown_pct,
+        }
+    return {
+        "position_pct": cfg.max_position_pct, "max_position_usd": cfg.max_position_usd,
+        "max_open_positions": cfg.max_open_positions, "max_exposure_pct": cfg.max_portfolio_exposure_pct,
+        "stop_loss_pct": cfg.stop_loss_pct, "take_profit_pct": cfg.take_profit_pct,
+        "trailing_activation_pct": cfg.trailing_activation_pct, "trailing_distance_pct": cfg.trailing_distance_pct,
+        "max_hold_minutes": cfg.max_hold_minutes, "min_liquidity_usd": cfg.filters.min_liquidity_usd,
+        "cooldown_minutes": cfg.token_cooldown_minutes, "reprocess_minutes": cfg.reprocess_after_minutes,
+        "max_consecutive_losses": cfg.max_consecutive_losses, "max_daily_drawdown_pct": cfg.max_daily_drawdown_pct,
+    }

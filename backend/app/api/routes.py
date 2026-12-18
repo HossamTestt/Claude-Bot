@@ -28,7 +28,7 @@ from app.db.models import (
     Transaction,
 )
 from app.engine.portfolio import metrics_from_closed, portfolio_state, position_value
-from app.schemas.config import TradingConfig, TradingMode
+from app.schemas.config import TradingConfig, TradingMode, strategy_params
 from app.security import control_rate_limit, rate_limit, require_api_key
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key), Depends(rate_limit)])
@@ -64,7 +64,7 @@ async def dashboard(req: Request) -> dict[str, Any]:
     async with svc.db.session() as s:
         # ---- portfolio & risk ----
         if cash is not None:
-            pf, extra = await portfolio_state(s, mode, cash, cfg.token_cooldown_minutes,
+            pf, extra = await portfolio_state(s, mode, cash, strategy_params(cfg)["cooldown_minutes"],
                                               since=paper_since if mode == "PAPER" else None)
             exposure_limit = pf.equity_usd * cfg.max_portfolio_exposure_pct / 100
             out["portfolio"] = {

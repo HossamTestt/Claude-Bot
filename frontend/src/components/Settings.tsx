@@ -38,6 +38,26 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
     { key: "scalp_max_reentries", label: "Max re-entries / token" },
     { key: "scalp_reentry_cooldown_minutes", label: "Re-entry cooldown (min)", step: 0.5 },
   ] },
+  { title: "Snipe · snatch & run", fields: [
+    { key: "snipe_position_pct", label: "Position % equity", step: 0.5 },
+    { key: "snipe_max_position_usd", label: "Max position $" },
+    { key: "snipe_max_open_positions", label: "Max open positions" },
+    { key: "snipe_max_exposure_pct", label: "Max exposure %", step: 1 },
+    { key: "snipe_take_profit_pct", label: "Take-profit %", step: 0.5 },
+    { key: "snipe_stop_loss_pct", label: "Stop-loss %", step: 0.5 },
+    { key: "snipe_trailing_activation_pct", label: "Trailing activation %", step: 0.5 },
+    { key: "snipe_trailing_distance_pct", label: "Trailing distance %", step: 0.5 },
+    { key: "snipe_max_hold_minutes", label: "Max hold (min)", step: 1 },
+    { key: "snipe_min_liquidity_usd", label: "Min liquidity $" },
+    { key: "snipe_min_buys_m5", label: "Min 5m buys" },
+    { key: "snipe_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
+    { key: "snipe_min_m5_change_pct", label: "Min 5m price change %", step: 0.5 },
+    { key: "snipe_max_m5_change_pct", label: "Max 5m price change %", step: 1 },
+    { key: "snipe_recheck_minutes", label: "Re-check token every (min)", step: 0.5 },
+    { key: "snipe_cooldown_minutes", label: "Re-entry cooldown (min)", step: 1 },
+    { key: "snipe_max_consecutive_losses", label: "Halt after N losses in a row" },
+    { key: "snipe_max_daily_drawdown_pct", label: "Halt at daily drawdown %", step: 0.5 },
+  ] },
   { title: "Risk limits", fields: [
     { key: "max_open_positions", label: "Max open positions" },
     { key: "max_portfolio_exposure_pct", label: "Max exposure %", step: 0.5 },
@@ -182,6 +202,32 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             <label className="flex items-center gap-2 text-[11px] text-slate-300">
               <input type="checkbox" checked={Boolean(cfg.autonomous)} onChange={toggleAutonomous} disabled={busy} /> Autonomous execution
             </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] tracking-wider text-slate-500 uppercase">Strategy</span>
+            {(["STANDARD", "SNIPE"] as const).map((sname) => (
+              <button key={sname} disabled={busy}
+                className={`rounded-md border px-3 py-1.5 text-[11px] font-bold tracking-wider ${cfg.strategy === sname
+                  ? sname === "SNIPE" ? "border-fuchsia-400/60 bg-fuchsia-500/10 text-fuchsia-200" : "border-cyan-400/60 bg-cyan-400/10 text-cyan-200"
+                  : "border-line text-slate-400 hover:text-slate-200"}`}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const r = await api<{ trading: Cfg }>("config", { method: "PATCH", body: { values: { strategy: sname } } });
+                    setCfg(r.trading);
+                    setMsg({ ok: true, text: `Strategy: ${sname}. Open positions keep the exit rules they were opened with.` });
+                    onChanged();
+                  } catch (e) { setMsg({ ok: false, text: `Error: ${(e as Error).message}` }); } finally { setBusy(false); }
+                }}>
+                {sname === "SNIPE" ? "SNIPE · snatch & run" : "STANDARD"}
+              </button>
+            ))}
+            <span className="text-[10px] text-slate-500">
+              {cfg.strategy === "SNIPE"
+                ? "Buys any token with live 5m buy momentum, ignoring score/holders/LP/age. Only skips tokens it may not be able to sell. Small size, quick take-profit, short max hold."
+                : "Full security filter + score threshold before any entry."}
+            </span>
           </div>
 
           <details className="rounded border border-red-500/30 bg-red-500/5 p-2 text-[11px]">

@@ -23,6 +23,7 @@ export interface Status {
   execution_mode: string | null;
   autonomous: boolean;
   scan_paused?: boolean;
+  strategy?: "STANDARD" | "SNIPE";
   halted: boolean;
   halt_reason: string | null;
   live_trading_enabled_env: boolean;

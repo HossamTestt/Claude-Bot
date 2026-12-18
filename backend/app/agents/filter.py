@@ -93,6 +93,7 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
                 ext_names.add(k)
     bad_ext = [e for e in DANGEROUS_EXTENSIONS if e in ext_names]
     if bad_ext:
+        facts["restrictive_extensions"] = bad_ext
         reject.append(f"Restrictive Token-2022 extensions: {', '.join(bad_ext)}")
     if ext_names:
         facts["token_extensions"] = sorted(x for x in ext_names if x)
@@ -130,6 +131,7 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
     # ---------- RugCheck report ----------
     if rug:
         sources.append("rugcheck")
+        facts["rugcheck_rugged"] = bool(rug.get("rugged"))
         if rug.get("rugged"):
             reject.append("RugCheck flags token as rugged")
         holder_count = rug.get("totalHolders")

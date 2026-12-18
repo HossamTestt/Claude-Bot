@@ -88,6 +88,7 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
         <div className="flex items-center gap-2">
           <span className="text-[10px] text-slate-500">MODE</span>
           {st ? <Badge kind={st.mode}>{st.mode === "LIVE" ? "LIVE · REAL FUNDS" : st.mode}</Badge> : <Badge>n/a</Badge>}
+          {st?.strategy === "SNIPE" && <Badge kind="HIGH_PRIORITY">SNIPE</Badge>}
           {st && st.mode === "APPROVAL" && <span className="text-[10px] text-slate-500">exec: {st.execution_mode ?? "n/a"}</span>}
         </div>
         <div>

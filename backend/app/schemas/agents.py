@@ -110,6 +110,7 @@ class RiskDecision(BaseModel):
     checks: dict[str, Any] = Field(default_factory=dict)
     stop_loss_price: float | None = None
     take_profit_price: float | None = None
+    strategy: str = "STANDARD"
 
 
 class ExitSignal(BaseModel):

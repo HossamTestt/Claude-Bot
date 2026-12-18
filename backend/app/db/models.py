@@ -218,6 +218,7 @@ class Position(Base, TimestampMixin):
     exit_fees_usd: Mapped[float] = mapped_column(Float, default=0.0)
     realized_pnl_usd: Mapped[float | None] = mapped_column(Float)
     exit_reason: Mapped[str | None] = mapped_column(String(32))
+    strategy: Mapped[str] = mapped_column(String(16), default="STANDARD", server_default="STANDARD")
     token: Mapped[Token] = relationship(lazy="joined")
 
 

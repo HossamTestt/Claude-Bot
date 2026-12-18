@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from app.agents.base import AgentStatus, BaseAgent
-from app.agents.risk import PositionView
+from app.agents.risk import PositionView, snipe_exit_blockers, snipe_momentum
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
@@ -39,7 +39,7 @@ from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
 from app.integrations.jupiter import LAMPORTS_PER_SOL
 from app.schemas.agents import AnalysisReport, Candidate, FactorScore, SecurityReport, Tier, Verdict
-from app.schemas.config import EmergencyAction, TradingConfig, TradingMode
+from app.schemas.config import EmergencyAction, Strategy, TradingConfig, TradingMode, strategy_params
 from app.services import Services
 
 log = logging.getLogger(__name__)
@@ -278,7 +278,8 @@ class Supervisor(BaseAgent):
         async with self._pipeline_lock:
             cfg = self.cfg
             now = datetime.now(UTC)
-            cutoff = now - timedelta(minutes=cfg.reprocess_after_minutes)
+            snipe = cfg.strategy == Strategy.SNIPE
+            cutoff = now - timedelta(minutes=strategy_params(cfg)["reprocess_minutes"])
             async with self.svc.db.session() as s:
                 recent = set((await s.execute(select(Token.mint).where(Token.last_processed_at >= cutoff))).scalars())
                 held = set((await s.execute(select(Token.mint).join(Position, Position.token_id == Token.id).where(Position.status != "CLOSED"))).scalars())
@@ -287,7 +288,7 @@ class Supervisor(BaseAgent):
                                               .where(Opportunity.state == State.WATCHLIST.value, Opportunity.created_at >= now - timedelta(hours=3))
                                               .distinct().limit(20))).scalars())
                 scalp_targets: dict[str, float] = {}
-                if cfg.scalp_enabled:
+                if cfg.scalp_enabled and not snipe:  # SNIPE re-enters through its own short cooldown
                     mode_val = (self.execution_broker().mode if self.execution_broker() else cfg.mode.value)
                     closed_wins = list((await s.execute(
                         select(Position, Token.mint)
@@ -361,6 +362,8 @@ class Supervisor(BaseAgent):
 
         # ---- FILTER ----
         sec = await self.svc.filter.check(c, cfg.filters)
+        snipe = cfg.strategy == Strategy.SNIPE
+        snipe_blockers = snipe_exit_blockers(c, sec, cfg) if snipe else []
         async with self.svc.db.session() as s:
             chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
                                 verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
@@ -374,16 +377,31 @@ class Supervisor(BaseAgent):
                 tok.decimals = int(sec.verified_facts["decimals"])
             opp = await s.get(Opportunity, opp_id)
             opp.security_check_id = chk.id
-            to = {Verdict.PASS: State.FILTER_PASSED, Verdict.REJECT: State.FILTER_REJECTED, Verdict.REVIEW: State.FILTER_REVIEW}[sec.verdict]
-            await lifecycle.transition(s, opp, to, "FILTER", {"reasons": sec.reasons[:10]})
+            if snipe:
+                # SNIPE only needs to be able to get out; the normal verdict is kept for the record
+                to = State.FILTER_REJECTED if snipe_blockers else State.FILTER_PASSED
+                await lifecycle.transition(s, opp, to, "FILTER", {"strategy": "SNIPE", "standard_verdict": sec.verdict.value,
+                                                                  "exit_blockers": snipe_blockers, "reasons": sec.reasons[:10]})
+            else:
+                to = {Verdict.PASS: State.FILTER_PASSED, Verdict.REJECT: State.FILTER_REJECTED, Verdict.REVIEW: State.FILTER_REVIEW}[sec.verdict]
+                await lifecycle.transition(s, opp, to, "FILTER", {"reasons": sec.reasons[:10]})
         label = c.symbol or c.mint[:8]
-        if sec.verdict != Verdict.PASS:
+        if snipe:
+            if snipe_blockers:
+                out["rejected"] += 1
+                await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: SNIPE skip — {'; '.join(snipe_blockers[:3])}",
+                                          {"mint": c.mint, "reasons": snipe_blockers})
+                return out
+        elif sec.verdict != Verdict.PASS:
             out["rejected" if sec.verdict == Verdict.REJECT else "review"] += 1
             await self.svc.logger.log("INFO", "FILTER", f"token_{sec.verdict.value.lower()}", f"{label}: {sec.verdict.value} — {'; '.join(sec.reasons[:3])}",
                                       {"mint": c.mint, "reasons": sec.reasons})
             return out
         out["passed"] += 1
-        await self.svc.logger.log("INFO", "FILTER", "token_pass", f"{label}: PASS (no rejection rule fired on available data)", {"mint": c.mint})
+        if snipe:
+            await self.svc.logger.log("INFO", "FILTER", "snipe_pass", f"{label}: exit looks possible (standard verdict {sec.verdict.value})", {"mint": c.mint})
+        else:
+            await self.svc.logger.log("INFO", "FILTER", "token_pass", f"{label}: PASS (no rejection rule fired on available data)", {"mint": c.mint})
 
         # ---- ANALYST ----
         async with self.svc.db.session() as s:
@@ -399,9 +417,22 @@ class Supervisor(BaseAgent):
             opp = await s.get(Opportunity, opp_id)
             opp.analysis_id, opp.score, opp.tier = ar.id, ana.score, ana.tier.value
             await lifecycle.transition(s, opp, State.ANALYZED, "ANALYST", {"score": ana.score, "confidence": ana.confidence})
-            to = {Tier.REJECT: State.SCORE_REJECTED, Tier.WATCHLIST: State.WATCHLIST}.get(ana.tier, State.OPPORTUNITY)
-            await lifecycle.transition(s, opp, to, "ANALYST", {"tier": ana.tier.value})
+            if snipe:
+                mom_ok, mom_msg = snipe_momentum(c, cfg)
+                to = State.OPPORTUNITY if mom_ok else State.SCORE_REJECTED
+                await lifecycle.transition(s, opp, to, "ANALYST", {"strategy": "SNIPE", "momentum": mom_msg, "tier": ana.tier.value})
+            else:
+                to = {Tier.REJECT: State.SCORE_REJECTED, Tier.WATCHLIST: State.WATCHLIST}.get(ana.tier, State.OPPORTUNITY)
+                await lifecycle.transition(s, opp, to, "ANALYST", {"tier": ana.tier.value})
         await self.svc.logger.log("INFO", "ANALYST", "token_scored", f"{label}: {ana.explanation}", {"mint": c.mint, "score": ana.score, "tier": ana.tier.value})
+        if snipe:
+            await self.svc.logger.log("INFO", "ANALYST", "snipe_signal" if mom_ok else "snipe_no_signal", f"{label}: {mom_msg}", {"mint": c.mint})
+            if not mom_ok:
+                return out
+            out["opportunities"] += 1
+            entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
+            out["entries"] += 1 if entered else 0
+            return out
         if ana.tier not in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY):
             return out
         ta: dict[str, Any] | None = None
@@ -436,7 +467,7 @@ class Supervisor(BaseAgent):
         since = await self.paper_since() if mode == "PAPER" else None
         async with self.svc.db.session() as s:
             return await portfolio_state(
-                s, mode, cash, self.cfg.token_cooldown_minutes,
+                s, mode, cash, strategy_params(self.cfg)["cooldown_minutes"],
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
@@ -515,6 +546,7 @@ class Supervisor(BaseAgent):
             if opp is not None:
                 await lifecycle.transition(s, opp, State.EXECUTING, by, {"proposal_id": prop_id})
             size, token_id, decimals, mint = prop.size_usd, tok.id, tok.decimals, tok.mint
+            strategy = (prop.risk_decision or {}).get("strategy") or Strategy.STANDARD.value
             opp_id = opp.id if opp else None
         try:
             sol = await self.get_sol_price()
@@ -536,8 +568,9 @@ class Supervisor(BaseAgent):
                 pos = Position(token_id=token_id, opportunity_id=opp_id, mode=broker.mode, status="OPEN", qty_raw=str(fill.filled_out_raw),
                                decimals=decimals, entry_price_usd=fill.fill_price_usd, cost_usd=fill.notional_usd, entry_fees_usd=fill.fee_usd,
                                last_price_usd=price, last_price_at=datetime.now(UTC), high_water_price_usd=fill.fill_price_usd,
-                               stop_loss_price_usd=fill.fill_price_usd * (1 - cfg.stop_loss_pct / 100),
-                               take_profit_price_usd=fill.fill_price_usd * (1 + cfg.take_profit_pct / 100))
+                               stop_loss_price_usd=fill.fill_price_usd * (1 - strategy_params(cfg, strategy)["stop_loss_pct"] / 100),
+                               take_profit_price_usd=fill.fill_price_usd * (1 + strategy_params(cfg, strategy)["take_profit_pct"] / 100),
+                               strategy=strategy)
                 s.add(pos)
                 await s.flush()
                 if order_id:
@@ -551,7 +584,7 @@ class Supervisor(BaseAgent):
                     await lifecycle.transition(s, opp, State.POSITION_OPEN, "EXECUTOR", {"position_id": pos.id, "order_id": order_id})
         if fill.ok:
             await self.svc.logger.log("INFO", "EXECUTOR", "position_opened",
-                                      f"{c.symbol}: BUY ${fill.notional_usd:.2f} @ ${fill.fill_price_usd:.8g} ({broker.mode}), fee ${fill.fee_usd:.4f}, impact {fill.price_impact_pct or 0:.2f}%",
+                                      f"{c.symbol}: BUY ${fill.notional_usd:.2f} @ ${fill.fill_price_usd:.8g} ({broker.mode}{', SNIPE' if strategy == 'SNIPE' else ''}), fee ${fill.fee_usd:.4f}, impact {fill.price_impact_pct or 0:.2f}%",
                                       {"order_id": order_id, "mode": broker.mode})
             self.exec_fail_streak = 0
         else:
@@ -605,7 +638,8 @@ class Supervisor(BaseAgent):
                         upd = self.svc.risk.evaluate_position(PositionView(
                             id=p.id, entry_price=p.entry_price_usd, high_water=p.high_water_price_usd, stop_loss_price=p.stop_loss_price_usd,
                             take_profit_price=p.take_profit_price_usd, trailing_active=p.trailing_active,
-                            trailing_stop_price=p.trailing_stop_price_usd, opened_at=_aware(p.created_at)), price, cfg, now)
+                            trailing_stop_price=p.trailing_stop_price_usd, opened_at=_aware(p.created_at),
+                            strategy=p.strategy or Strategy.STANDARD.value), price, cfg, now)
                         if upd.trailing_active and not p.trailing_active:
                             await self.svc.logger.log("INFO", "RISK", "trailing_activated", f"{p0.token.symbol}: trailing stop activated at ${price:.8g}", {"position_id": p.id})
                         p.high_water_price_usd, p.trailing_active, p.trailing_stop_price_usd = upd.high_water, upd.trailing_active, upd.trailing_stop_price
@@ -721,7 +755,7 @@ class Supervisor(BaseAgent):
         since = await self.paper_since() if mode == "PAPER" else None
         async with self.svc.db.session() as s:
             pf, extra = await portfolio_state(
-                s, mode, cash, self.cfg.token_cooldown_minutes,
+                s, mode, cash, strategy_params(self.cfg)["cooldown_minutes"],
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
@@ -944,7 +978,7 @@ class Supervisor(BaseAgent):
         end = datetime.fromisoformat(d["ended_at"]) if d.get("ended_at") else None
         cash = await self.cash_usd("PAPER")
         async with self.svc.db.session() as s:
-            pf, extra = await portfolio_state(s, "PAPER", cash, self.cfg.token_cooldown_minutes, since=start)
+            pf, extra = await portfolio_state(s, "PAPER", cash, strategy_params(self.cfg)["cooldown_minutes"], since=start)
             positions = list((await s.execute(select(Position).where(Position.mode == "PAPER", Position.created_at >= start)
                                               .order_by(Position.created_at))).scalars())
             closed = sorted((p for p in positions if p.status == "CLOSED"), key=lambda p: _aware(p.closed_at) or start)
@@ -1008,6 +1042,7 @@ class Supervisor(BaseAgent):
             "last_monitor_at": self.last_monitor_at.isoformat() if self.last_monitor_at else None,
             "sol_price_usd": self.sol_price,
             "logger_write_failures": self.svc.logger.write_failures,
+            "strategy": self.cfg.strategy.value,
             "demo": rt.get("demo"),
         }
 
