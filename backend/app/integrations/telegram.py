@@ -49,6 +49,7 @@ COMMANDS = [
     ("check", "حلّل عقد عملة: /check العنوان (أو ابعت العنوان بس)"),
     ("buy", "اشتري عملة: /buy العنوان 20 (المبلغ بالدولار)"),
     ("settings", "إعدادات التداول (زراير + / )"),
+    ("newpool", "شراء الـ pools الجديدة: /newpool on أو off"),
     ("set", "غيّر إعداد: /set amount 20"),
     ("scalp", "اسكالب عملة بعينها: /scalp العنوان"),
     ("unscalp", "شيل عملة من الاسكالب: /unscalp العنوان"),
@@ -77,7 +78,12 @@ SETTINGS: dict[str, tuple[tuple[str, ...], str, float, float, float, bool, str]]
     "age": (("early_min_age_minutes",), "أقل عمر للعملة (curve)", 1, 0, 60, False, " د"),
     "buyers": (("early_min_unique_buyers",), "أقل مشترين مختلفين (curve)", 2, 0, 200, True, ""),
     "holders": (("snipe_min_holders",), "أقل holders (DEX)", 10, 0, 2000, True, ""),
-    "top10": (("early_max_top10_pct", "snipe_max_top10_holder_pct"), "أقصى نسبة لأكبر 10 holders", 5, 10, 90, False, "%"),
+    "top10": (("early_max_top10_pct", "snipe_max_top10_holder_pct", "new_pool_max_top10_pct"), "أقصى نسبة لأكبر 10 holders", 5, 10, 90, False, "%"),
+    "pool_tp": (("new_pool_take_profit_pct",), "Pool جديد: جني الربح", 5, 5, 300, False, "%"),
+    "pool_sl": (("new_pool_stop_loss_pct",), "Pool جديد: وقف الخسارة", 2, 2, 50, False, "%"),
+    "pool_liq": (("new_pool_min_liquidity_usd",), "Pool جديد: أقل liquidity", 1000, 1000, 1_000_000, False, "$"),
+    "pool_age": (("new_pool_max_age_minutes",), "Pool جديد: أقصى عمر", 5, 5, 240, False, " د"),
+    "pool_hold": (("new_pool_max_hold_minutes",), "Pool جديد: أقصى مدة", 5, 5, 240, False, " د"),
 }
 
 
@@ -251,6 +257,7 @@ class TelegramBot:
             [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
             [("💰 الرصيد", "balance"), ("📥 إيداع", "deposit")],
             [("⚙️ الإعدادات", "settings"), ("🎯 عملاتي", "scalps")],
+            [("🆕 Pools جديدة ✅" if "NEW_POOL" in [str(p) for p in self.sup.cfg.snipe_profiles] else "🆕 Pools جديدة ❌", "newpool:toggle")],
             [("🛑 إيقاف طوارئ", "kill")],
         ]
 
@@ -294,7 +301,7 @@ class TelegramBot:
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
-            "noop": self.cmd_noop,
+            "noop": self.cmd_noop, "newpool": self.cmd_newpool,
             "deposit": self.cmd_deposit, "balance": self.cmd_balance, "withdraw": self.cmd_withdraw,
             "withdraw_confirm": self.cmd_withdraw_confirm, "withdraw_cancel": self.cmd_withdraw_cancel,
         }
@@ -587,6 +594,26 @@ class TelegramBot:
             await self.send(chat_id, f"🎯 هراقب {_e(a.symbol or a.mint[:6])} 24 ساعة وأشتري لما الإشارة تيجي. /scalps", self.menu_keyboard())
             return
         await self._do_buy(chat_id, a, float(args[1]))
+
+    async def cmd_newpool(self, chat_id: int, args: list[str]) -> None:
+        cur = [str(p) for p in self.sup.cfg.snipe_profiles]
+        on = "NEW_POOL" in cur
+        want = {"on": True, "off": False}.get((args[0] if args else "toggle").lower(), not on)
+        new = [p for p in cur if p != "NEW_POOL"] + (["NEW_POOL"] if want else [])
+        patch: dict[str, Any] = {"snipe_profiles": new}
+        if want and str(self.sup.cfg.strategy) != "SNIPE":
+            patch["strategy"] = "SNIPE"
+        await self.sup.svc.config.update_trading(patch, "TELEGRAM")
+        await self.sup.svc.logger.log("WARNING", "SUPERVISOR", "config_updated", f"NEW_POOL profile {'on' if want else 'off'} from Telegram")
+        c = self.sup.cfg
+        if want:
+            txt = (f"🆕 <b>شراء الـ pools الجديدة: شغال</b>\nبيدوّر على pools عمرها أقل من {c.new_pool_max_age_minutes:g} دقيقة "
+                   f"على {', '.join(c.new_pool_dex_ids)}، liquidity ≥ ${c.new_pool_min_liquidity_usd:,.0f}، الـ LP محروق/مقفول ≥ {c.new_pool_min_lp_locked_pct:g}%.\n"
+                   f"جني الربح +{c.new_pool_take_profit_pct:g}% · وقف الخسارة -{c.new_pool_stop_loss_pct:g}% · أقصى مدة {c.new_pool_max_hold_minutes:g} دقيقة.\n"
+                   "⚠️ أغلب الـ pools الجديدة rug. جرّبها على الديمو الأول.")
+        else:
+            txt = "🆕 شراء الـ pools الجديدة: <b>متوقف</b>. الصفقات المفتوحة بتكمّل بقواعدها."
+        await self.send(chat_id, txt, self.menu_keyboard())
 
     # ------------------------------------------------------------------ trading settings
     def _setting_value(self, alias: str) -> float:

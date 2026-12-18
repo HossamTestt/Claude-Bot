@@ -85,7 +85,8 @@ async def test_paper_preset_applies_once_and_keeps_later_edits(db):
     async with db.session() as s:  # an older installation with its own saved values
         old = TradingConfig(max_position_usd=250, snipe_position_pct=5, snipe_max_open_positions=5, strategy="SNIPE")
         s.add(ConfigEntry(key="trading", value=old.model_dump(mode="json"), updated_by="user"))
-        s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset3_applied": "paper-test-2026-12-18c"}, updated_by="system"))
+        s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset3_applied": "paper-test-2026-12-18c",
+                                       "preset4_applied": "paper-test-2026-12-18d"}, updated_by="system"))
     store = ConfigStore(db)
     await store.load()
     t = store.trading
@@ -119,7 +120,8 @@ async def test_second_preset_loosens_entry_filters_but_never_touches_risk_limits
         saved = TradingConfig(strategy="SNIPE", mode="APPROVAL", **risk)
         s.add(ConfigEntry(key="trading", value=saved.model_dump(mode="json"), updated_by="user"))
         s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset_applied": PAPER_TEST_PRESET_ID,
-                                       "preset3_applied": "paper-test-2026-12-18c"},
+                                       "preset3_applied": "paper-test-2026-12-18c",
+                                       "preset4_applied": "paper-test-2026-12-18d"},
                           updated_by="system"))
     store = ConfigStore(db)
     await store.load()
@@ -141,7 +143,8 @@ async def test_third_preset_switches_a_standard_install_to_the_pump_fun_launch_p
     async with db.session() as s:  # saved strategy STANDARD: the launch pipeline never ran
         s.add(ConfigEntry(key="trading", value=TradingConfig().model_dump(mode="json"), updated_by="user"))
         s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset_applied": PAPER_TEST_PRESET_ID,
-                                                "preset2_applied": PAPER_TEST_PRESET_2_ID}, updated_by="system"))
+                                                "preset2_applied": PAPER_TEST_PRESET_2_ID, "preset4_applied": "paper-test-2026-12-18d"},
+                                  updated_by="system"))
     store = ConfigStore(db)
     await store.load()
     t = store.trading

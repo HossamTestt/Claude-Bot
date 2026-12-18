@@ -25,6 +25,7 @@ class SnipeProfile(StrEnum):
     PUMP_FUN_EARLY_LAUNCH = "PUMP_FUN_EARLY_LAUNCH"  # bonding-curve tokens, data read on-chain (not from DexScreener)
     PUMPSWAP_DEX = "PUMPSWAP_DEX"  # freshly graduated tokens trading in a PumpSwap pool
     DEX_SCALPING = "DEX_SCALPING"  # established DEX pairs: healthy pullback + bounce scalps
+    NEW_POOL = "NEW_POOL"  # a pool that just got liquidity (Raydium / PumpSwap / Meteora): quick fixed-target trade
 
 
 class EmergencyAction(StrEnum):
@@ -146,7 +147,8 @@ class TradingConfig(BaseModel):
     snipe_max_daily_drawdown_pct: float = Field(5.0, gt=0, le=100)
 
     # --- SNIPE profiles: three independent discovery + filter sets ---
-    snipe_profiles: list[SnipeProfile] = Field(default_factory=lambda: list(SnipeProfile))
+    snipe_profiles: list[SnipeProfile] = Field(default_factory=lambda: [SnipeProfile.PUMP_FUN_EARLY_LAUNCH, SnipeProfile.PUMPSWAP_DEX,
+                                                                        SnipeProfile.DEX_SCALPING])  # NEW_POOL is opt-in
     # PUMP_FUN_EARLY_LAUNCH: on-chain bonding-curve data (Solana RPC) + PumpPortal launch events.
     # Never buys at launch: the token is watched for early_observation_seconds first.
     early_observation_seconds: int = Field(60, ge=10, le=3600)
@@ -183,6 +185,22 @@ class TradingConfig(BaseModel):
     scalp_dex_max_pullback_pct: float = Field(25.0, gt=0, le=90)  # deeper than this = breakdown, not a pullback
     scalp_dex_min_volume_ratio: float = Field(1.2, ge=0, le=50)  # 5m volume vs the hour's average 5-minute pace
     scalp_dex_min_reward_risk: float = Field(0.8, ge=0, le=20)  # room to resistance / stop distance (0.8 = 8% room vs 10% stop)
+    # NEW_POOL: a pool that just got liquidity. Most of these are rugs, so the LP must be burnt/locked, mint and freeze
+    # authority off, and someone must already have sold successfully. No chart exists yet: entry is order flow only.
+    new_pool_dex_ids: list[str] = Field(default_factory=lambda: ["raydium", "pumpswap", "meteora"])
+    new_pool_min_age_minutes: float = Field(1.0, ge=0, le=60)  # let a few trades (and sells) happen first
+    new_pool_max_age_minutes: float = Field(15.0, gt=0, le=240)
+    new_pool_min_liquidity_usd: float = Field(5_000, ge=0)
+    new_pool_min_lp_locked_pct: float = Field(90.0, ge=0, le=100)
+    new_pool_max_top10_pct: float = Field(40.0, ge=0, le=100)
+    new_pool_min_buys_m5: int = Field(8, ge=0)
+    new_pool_min_sells_m5: int = Field(2, ge=0)  # proof that selling works (honeypots have none)
+    new_pool_min_buy_ratio: float = Field(1.2, ge=0.5, le=20)
+    new_pool_max_m5_change_pct: float = Field(40.0, ge=0, le=5000)  # already pumped this much in 5m = too late
+    new_pool_take_profit_pct: float = Field(25.0, gt=0, le=1000)
+    new_pool_stop_loss_pct: float = Field(12.0, gt=0, le=90)
+    new_pool_max_hold_minutes: float = Field(10.0, gt=0, le=240)
+    new_pool_liquidity_drop_exit_pct: float = Field(25.0, gt=0, le=100)  # liquidity pulled = rug in progress: get out
     # exits (all SNIPE profiles)
     trailing_exec_buffer_pct: float = Field(0.5, ge=0, le=10)  # trail fires this much earlier (exit delay / slippage)
     trailing_volatility_mult: float = Field(2.0, ge=0, le=10)  # trail distance ≥ mult × recent per-check move (0 = off)
@@ -270,6 +288,14 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
     }
     if profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH:
         sp["min_liquidity_usd"] = 0.0  # bonding curve: liquidity is checked as real SOL reserves + round-trip cost
+    elif profile == SnipeProfile.NEW_POOL:
+        sp.update({
+            "take_profit_pct": cfg.new_pool_take_profit_pct, "stop_loss_pct": cfg.new_pool_stop_loss_pct,
+            "max_hold_minutes": cfg.new_pool_max_hold_minutes, "min_liquidity_usd": cfg.new_pool_min_liquidity_usd,
+            "liquidity_drop_exit_pct": cfg.new_pool_liquidity_drop_exit_pct,
+            # the fixed target is the plan: the trail only starts just below it (protects a spike above the target)
+            "trailing_activation_pct": max(cfg.snipe_trailing_activation_pct, cfg.new_pool_take_profit_pct * 0.8),
+        })
     elif profile == SnipeProfile.DEX_SCALPING:
         sp.update({
             "position_pct": cfg.max_position_pct, "max_position_usd": cfg.max_position_usd,
@@ -331,3 +357,9 @@ PAPER_TEST_PRESET_3: dict = {
     "snipe_take_profit_pct": 20.0, "snipe_stop_loss_pct": 12.0, "snipe_trailing_activation_pct": 12.0, "snipe_trailing_distance_pct": 5.0,
     "snipe_max_hold_minutes": 15,
 }
+
+
+# Fourth one-time step: the user asked for the NEW_POOL profile (buy coins whose pool just got liquidity, take ~25%, get out).
+# Switched on next to the Pump.fun launch profile, PAPER only. Turn it off from Telegram (/newpool off) or the dashboard.
+PAPER_TEST_PRESET_4_ID = "paper-test-2026-12-18d"
+PAPER_TEST_PRESET_4: dict = {"mode": "PAPER", "snipe_profiles": ["PUMP_FUN_EARLY_LAUNCH", "NEW_POOL"]}

@@ -12,6 +12,8 @@ from app.schemas.config import (
     PAPER_TEST_PRESET_2_ID,
     PAPER_TEST_PRESET_3,
     PAPER_TEST_PRESET_3_ID,
+    PAPER_TEST_PRESET_4,
+    PAPER_TEST_PRESET_4_ID,
     PAPER_TEST_PRESET_ID,
     TradingConfig,
     TradingMode,
@@ -65,7 +67,7 @@ class ConfigStore:
             else:
                 s.add(ConfigEntry(key=RUNTIME_KEY, value=self.runtime, updated_by="system"))
             steps = [("preset_applied", PAPER_TEST_PRESET_ID, PAPER_TEST_PRESET), ("preset2_applied", PAPER_TEST_PRESET_2_ID, PAPER_TEST_PRESET_2),
-                     ("preset3_applied", PAPER_TEST_PRESET_3_ID, PAPER_TEST_PRESET_3)]
+                     ("preset3_applied", PAPER_TEST_PRESET_3_ID, PAPER_TEST_PRESET_3), ("preset4_applied", PAPER_TEST_PRESET_4_ID, PAPER_TEST_PRESET_4)]
             todo = [x for x in steps if self.runtime.get(x[0]) != x[1]]
             if todo:
                 # one-time: move an existing installation onto the agreed paper-test values (never enables LIVE)

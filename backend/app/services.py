@@ -87,7 +87,7 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
     config = ConfigStore(db)
     return Services(
         settings=settings, db=db, health=health, config=config, dex=dex, gecko=gecko, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
-        logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
+        logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal, gecko=gecko), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
         risk=RiskManager(logger), executor=ExecutorAgent(db, logger), paper_broker=PaperBroker(jup),
         http_clients=[dex_http, gecko_http, rug_http, jup_http, *rpc_https], pumpfun=PumpFunChain(rpc),
         funds=FundsManager(settings, db, rpc, logger, config),

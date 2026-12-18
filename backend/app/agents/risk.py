@@ -200,6 +200,9 @@ def classify_dex_profile(cand: Candidate, cfg: TradingConfig, pinned: bool = Fal
         return None, "still on the Pump.fun bonding curve (handled by PUMP_FUN_EARLY_LAUNCH)"
     if pinned:
         return SnipeProfile.DEX_SCALPING, "picked by you to scalp"
+    if SnipeProfile.NEW_POOL in enabled and dex in {d.lower() for d in cfg.new_pool_dex_ids} \
+            and age is not None and age <= cfg.new_pool_max_age_minutes:
+        return SnipeProfile.NEW_POOL, f"pool got liquidity {age:.0f} min ago"
     graduated = dex in {d.lower() for d in cfg.pumpswap_dex_ids} or cand.discovery_source == "pumpportal_migrate"
     if graduated and age is not None and age <= cfg.pumpswap_max_pair_age_hours * 60:
         if SnipeProfile.PUMPSWAP_DEX in enabled:
@@ -216,13 +219,61 @@ def classify_dex_profile(cand: Candidate, cfg: TradingConfig, pinned: bool = Fal
 def dex_profile_filters(profile: SnipeProfile, cand: Candidate, sec: SecurityReport, cfg: TradingConfig, pinned: bool = False) -> list[str]:
     """Profile-specific 'can I exit + is it real' filters (PUMPSWAP_DEX and DEX_SCALPING differ).
     A coin you picked skips only the scalping pair-age requirement (liquidity and every other check stay)."""
+    if profile == SnipeProfile.NEW_POOL:
+        return snipe_exit_blockers(cand, sec, cfg, min_liquidity_usd=cfg.new_pool_min_liquidity_usd) + new_pool_issues(cand, sec, cfg)
     if profile == SnipeProfile.DEX_SCALPING:
         return (snipe_exit_blockers(cand, sec, cfg, min_liquidity_usd=max(cfg.snipe_min_liquidity_usd, cfg.scalp_dex_min_liquidity_usd))
                 + snipe_realness_issues(cand, sec, cfg, min_age_minutes=cfg.snipe_min_age_minutes if pinned else cfg.scalp_dex_min_pair_age_minutes))
     return snipe_exit_blockers(cand, sec, cfg) + snipe_realness_issues(cand, sec, cfg)
 
 
+def new_pool_issues(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
+    """NEW_POOL: rug defences for a pool that is minutes old (LP, authorities, holder spread, minimum age)."""
+    f = sec.verified_facts or {}
+    out: list[str] = []
+    age = cand.age_minutes
+    if age is None:
+        out.append("pool age unknown")
+    elif age < cfg.new_pool_min_age_minutes:
+        out.append(f"pool only {age:.1f} min old (< {cfg.new_pool_min_age_minutes:g}): waiting for the first sells")
+    if f.get("mint_authority") or "mint_authority" not in f:
+        out.append("mint authority active or unverified (supply can be inflated)")
+    lp = f.get("lp_locked_or_burnt_pct")
+    if lp is None:
+        out.append("LP lock status unknown (the liquidity could be pulled)")
+    elif lp < cfg.new_pool_min_lp_locked_pct:
+        out.append(f"LP locked/burnt only {lp:.0f}% (< {cfg.new_pool_min_lp_locked_pct:g}%): the liquidity can be pulled")
+    top10 = sec.top10_holder_pct
+    if top10 is None:
+        out.append("holder data unavailable")
+    elif top10 > cfg.new_pool_max_top10_pct:
+        out.append(f"top-10 holders own {top10:.0f}% (> {cfg.new_pool_max_top10_pct:g}%)")
+    return out
+
+
+def new_pool_entry_signal(cand: Candidate, cfg: TradingConfig) -> tuple[bool, str]:
+    """No chart yet: buyers outnumber sellers, sells go through, and the price is rising but not already vertical."""
+    m = cand.market
+    buys, sells, chg = m.buys_m5, m.sells_m5, m.price_change_m5
+    if buys is None or sells is None or chg is None:
+        return False, "5-minute buys/sells/price change unavailable"
+    if buys < cfg.new_pool_min_buys_m5:
+        return False, f"only {buys} buys in 5m (< {cfg.new_pool_min_buys_m5})"
+    if sells < cfg.new_pool_min_sells_m5:
+        return False, f"only {sells} sells in 5m (< {cfg.new_pool_min_sells_m5}): selling not proven yet"
+    if buys < cfg.new_pool_min_buy_ratio * max(sells, 1):
+        return False, f"buys/sells {buys}/{sells} below {cfg.new_pool_min_buy_ratio:g}x"
+    if chg <= 0:
+        return False, f"5m price {chg:+.1f}%: not rising"
+    if chg > cfg.new_pool_max_m5_change_pct:
+        return False, f"5m price {chg:+.1f}% > {cfg.new_pool_max_m5_change_pct:g}%: already pumped, too late"
+    liq = f", liquidity ${m.liquidity_usd:,.0f}" if m.liquidity_usd else ""
+    return True, f"NEW POOL: {buys} buys vs {sells} sells in 5m, price {chg:+.1f}%{liq}"
+
+
 def dex_profile_signal(profile: SnipeProfile, cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] | None) -> tuple[bool, str]:
+    if profile == SnipeProfile.NEW_POOL:
+        return new_pool_entry_signal(cand, cfg)
     if profile == SnipeProfile.DEX_SCALPING:
         return scalp_entry_signal(cand, cfg, ta)
     return snipe_entry_signal(cand, cfg, ta)

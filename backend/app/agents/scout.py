@@ -5,9 +5,10 @@ from datetime import UTC, datetime
 
 from app.agents.base import BaseAgent
 from app.integrations.dexscreener import DexScreenerClient, parse_pair
+from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.pumpportal import PumpPortalClient
 from app.schemas.agents import Candidate, MarketData
-from app.schemas.config import TradingConfig
+from app.schemas.config import SnipeProfile, Strategy, TradingConfig
 
 IGNORED_MINTS = {
     "So11111111111111111111111111111111111111112",  # wSOL
@@ -36,10 +37,12 @@ class ScoutAgent(BaseAgent):
     code = "01"
     role = "Token discovery & market monitoring"
 
-    def __init__(self, dex: DexScreenerClient, logger=None, pumpportal: PumpPortalClient | None = None) -> None:  # noqa: ANN001
+    def __init__(self, dex: DexScreenerClient, logger=None, pumpportal: PumpPortalClient | None = None,  # noqa: ANN001
+                 gecko: GeckoTerminalClient | None = None) -> None:
         super().__init__(logger)
         self.dex = dex
         self.pumpportal = pumpportal
+        self.gecko = gecko
 
     async def scan(self, cfg: TradingConfig, skip_mints: set[str], extra_mints: list[str] | None = None) -> list[Candidate]:
         """Discover candidates. `skip_mints` = recently processed / held / cooling-down tokens (dedup)."""
@@ -49,6 +52,12 @@ class ScoutAgent(BaseAgent):
             if self.pumpportal is not None:
                 for m, src in self.pumpportal.recent_mints(graduated_only=cfg.pump_graduated_only):
                     sources.setdefault(m, src)
+            if self.gecko is not None and cfg.strategy == Strategy.SNIPE and SnipeProfile.NEW_POOL in cfg.snipe_profiles:
+                try:  # pools that just got liquidity; DexScreener then supplies the market data
+                    for m, _dex, _at in await self.gecko.new_pools():
+                        sources[m] = "new_pool"
+                except Exception as e:  # noqa: BLE001 - discovery source down: the other sources still run
+                    self.stats.extra["new_pools_error"] = f"{type(e).__name__}: {e}"[:200]
             for m in extra_mints or []:
                 sources.setdefault(m, "watchlist")
             mints = [m for m in sources if m not in skip_mints and m not in IGNORED_MINTS]
@@ -70,7 +79,7 @@ class ScoutAgent(BaseAgent):
             # rank: graduated movers & hot tokens first, then signals, then 1h volume
             cands.sort(
                 key=lambda c: (
-                    1 if c.discovery_source in ("pumpportal_migrate", "dexscreener_hot") else 0,
+                    2 if c.discovery_source == "new_pool" else 1 if c.discovery_source in ("pumpportal_migrate", "dexscreener_hot") else 0,
                     len(c.signals),
                     c.market.volume_h1 or 0,
                 ),

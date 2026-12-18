@@ -58,6 +58,7 @@ class FakeToken:
     closes: list[float] | None = None  # 1-minute closes served as GeckoTerminal OHLCV (None → no chart)
     dex_id: str = "raydium"
     listed: bool = True  # appears in DexScreener's latest/boosted lists (launch tokens don't)
+    new_pool: bool = False  # listed by GeckoTerminal's new_pools feed (a pool that just got liquidity)
 
 
 def uptrend_closes(price: float, n: int = 40, step: float = 0.004) -> list[float]:
@@ -198,6 +199,12 @@ class FakeMarket:
         return httpx.Response(404)
 
     def _gecko(self, path: str) -> httpx.Response:
+        if path.endswith("/new_pools"):
+            data = [{"id": f"solana_pair-{t.mint[:10]}", "type": "pool",
+                     "attributes": {"pool_created_at": (datetime.now(UTC) - timedelta(minutes=t.age_minutes)).isoformat()},
+                     "relationships": {"base_token": {"data": {"id": f"solana_{t.mint}"}}, "dex": {"data": {"id": t.dex_id}}}}
+                    for t in self.tokens.values() if t.new_pool]
+            return httpx.Response(200, json={"data": data})
         pair = path.split("/pools/")[1].split("/")[0]
         t = next((x for x in self.tokens.values() if f"pair-{x.mint[:10]}" == pair), None)
         rows = []
@@ -330,6 +337,7 @@ async def services(settings: Settings, db: Database, market: FakeMarket):
 
     svc.config.runtime["preset2_applied"] = PAPER_TEST_PRESET_2_ID  # tests pin their own values; preset 2 has its own test
     svc.config.runtime["preset3_applied"] = PAPER_TEST_PRESET_3_ID
+    svc.config.runtime["preset4_applied"] = "paper-test-2026-12-18d"
     for c in svc.http_clients:
         c.backoff_base = 0.001  # fast retries in tests
         c.limiter = RateLimiter(rate=10_000, burst=10_000)  # no real endpoint to protect in tests

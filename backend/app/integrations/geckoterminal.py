@@ -37,3 +37,16 @@ class GeckoTerminalClient:
                 continue
         candles.sort(key=lambda x: x.t)
         return candles
+
+    async def new_pools(self, pages: int = 1) -> list[tuple[str, str, str | None]]:
+        """Pools created most recently on Solana (any DEX): [(base mint, dex id, created_at iso)], newest first."""
+        out: list[tuple[str, str, str | None]] = []
+        for page in range(1, pages + 1):
+            data: dict[str, Any] = await self.http.get("/api/v2/networks/solana/new_pools", params={"page": page})
+            for p in (data or {}).get("data") or []:
+                rel = p.get("relationships") or {}
+                base = (((rel.get("base_token") or {}).get("data") or {}).get("id") or "")
+                dex = (((rel.get("dex") or {}).get("data") or {}).get("id") or "")
+                if base.startswith("solana_"):
+                    out.append((base[len("solana_"):], dex, (p.get("attributes") or {}).get("pool_created_at")))
+        return out

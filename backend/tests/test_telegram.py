@@ -195,3 +195,16 @@ async def test_manual_buy_refuses_when_halted_or_amount_too_big_or_unknown_coin(
     await supervisor.resume(actor="test")
     await bot.handle_update(msg(OWNER, "/check 11111111111111111111111111111111"))
     assert "مش لاقي العملة" in fake.sent[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_new_pool_toggle_and_its_settings(tg, supervisor):
+    bot, fake = tg
+    await bot.handle_update(msg(OWNER, "/newpool on"))
+    assert "NEW_POOL" in [str(p) for p in supervisor.cfg.snipe_profiles] and str(supervisor.cfg.strategy) == "SNIPE"
+    assert "+25%" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, "/set pool_tp 30"))
+    assert supervisor.cfg.new_pool_take_profit_pct == 30
+    await bot.handle_update(cb("newpool:toggle"))
+    assert "NEW_POOL" not in [str(p) for p in supervisor.cfg.snipe_profiles]
+    assert supervisor.cfg.mode.value == "PAPER"

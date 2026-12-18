@@ -102,6 +102,21 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
     { key: "snipe_max_rsi", label: "Max RSI" },
     { key: "snipe_min_room_to_resistance_pct", label: "Min room to resistance %", step: 0.5 },
   ] },
+  { title: "New pools (just got liquidity)", fields: [
+    { key: "new_pool_take_profit_pct", label: "Take-profit %", step: 1 },
+    { key: "new_pool_stop_loss_pct", label: "Stop-loss %", step: 1 },
+    { key: "new_pool_max_hold_minutes", label: "Max hold (min)", step: 1 },
+    { key: "new_pool_min_age_minutes", label: "Min pool age (min)", step: 0.5 },
+    { key: "new_pool_max_age_minutes", label: "Max pool age (min)", step: 1 },
+    { key: "new_pool_min_liquidity_usd", label: "Min liquidity $", step: 1000 },
+    { key: "new_pool_min_lp_locked_pct", label: "Min LP locked/burnt %", step: 5 },
+    { key: "new_pool_max_top10_pct", label: "Max top-10 holders %", step: 1 },
+    { key: "new_pool_min_buys_m5", label: "Min 5m buys" },
+    { key: "new_pool_min_sells_m5", label: "Min 5m sells (proof selling works)" },
+    { key: "new_pool_min_buy_ratio", label: "Min buy/sell ratio", step: 0.05 },
+    { key: "new_pool_max_m5_change_pct", label: "Max 5m rise % (too late)", step: 1 },
+    { key: "new_pool_liquidity_drop_exit_pct", label: "Exit if liquidity drops %", step: 1 },
+  ] },
   { title: "DEX scalping (established pairs)", fields: [
     { key: "scalp_dex_min_pair_age_minutes", label: "Min pair age (min)" },
     { key: "scalp_dex_min_liquidity_usd", label: "Min liquidity $" },
@@ -151,6 +166,7 @@ const PROFILES: [string, string][] = [
   ["PUMP_FUN_EARLY_LAUNCH", "Pump.fun early launch"],
   ["PUMPSWAP_DEX", "PumpSwap (graduated)"],
   ["DEX_SCALPING", "DEX scalping"],
+  ["NEW_POOL", "New pools (just got liquidity)"],
 ];
 
 export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () => void }) {
