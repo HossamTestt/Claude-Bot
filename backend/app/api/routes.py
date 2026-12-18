@@ -55,6 +55,7 @@ async def dashboard(req: Request) -> dict[str, Any]:
     cfg = s_.cfg
     mode = (s_.execution_broker() or svc.paper_broker).mode
     out: dict[str, Any] = {"generated_at": datetime.now(UTC).isoformat(), "status": s_.status(), "agents": s_.agent_cards()}
+    paper_since = await s_.paper_since()
     try:
         cash = await s_.cash_usd(mode)
         cash_err = None
@@ -63,7 +64,8 @@ async def dashboard(req: Request) -> dict[str, Any]:
     async with svc.db.session() as s:
         # ---- portfolio & risk ----
         if cash is not None:
-            pf, extra = await portfolio_state(s, mode, cash, cfg.token_cooldown_minutes)
+            pf, extra = await portfolio_state(s, mode, cash, cfg.token_cooldown_minutes,
+                                              since=paper_since if mode == "PAPER" else None)
             exposure_limit = pf.equity_usd * cfg.max_portfolio_exposure_pct / 100
             out["portfolio"] = {
                 "mode": mode, "cash_usd": cash, "equity_usd": pf.equity_usd, "exposure_usd": pf.exposure_usd,
@@ -404,6 +406,35 @@ async def scan_pause(req: Request) -> dict[str, Any]:
 async def scan_start(req: Request) -> dict[str, Any]:
     await sup(req).resume_scan()
     return {"scan_paused": False}
+
+
+# ------------------------------------------------------------------ demo (timed paper run)
+class DemoBody(BaseModel):
+    starting_balance_usd: float = Field(..., ge=10, le=1_000_000)
+    hours: float = Field(..., gt=0, le=48)
+
+
+@router.get("/demo")
+async def demo_get(req: Request) -> dict[str, Any]:
+    return await sup(req).demo_report()
+
+
+@router.post("/demo/start", dependencies=control)
+async def demo_start(req: Request, body: DemoBody) -> dict[str, Any]:
+    try:
+        await sup(req).start_demo(body.starting_balance_usd, body.hours)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return await sup(req).demo_report()
+
+
+@router.post("/demo/stop", dependencies=control)
+async def demo_stop(req: Request) -> dict[str, Any]:
+    try:
+        await sup(req).stop_demo()
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return await sup(req).demo_report()
 
 
 @router.post("/proposals/{prop_id}/{decision}", dependencies=control)

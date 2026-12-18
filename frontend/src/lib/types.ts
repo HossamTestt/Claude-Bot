@@ -33,6 +33,7 @@ export interface Status {
   last_scan_at: string | null;
   last_monitor_at: string | null;
   sol_price_usd: number | null;
+  demo?: DemoState | null;
 }
 
 export interface Portfolio {
@@ -247,4 +248,69 @@ export interface TradeRow {
   position: { realized_pnl_usd: number | null; exit_reason: string | null; status: string } | null;
   transactions: { signature: string; status: string }[];
   route: string[] | null;
+}
+
+export interface DemoState {
+  phase: "RUNNING" | "ENDING" | "FINISHED";
+  starting_balance_usd: number;
+  hours: number;
+  started_at: string;
+  ends_at: string;
+  ended_at: string | null;
+  end_reason: string | null;
+  final_equity_usd: number | null;
+}
+
+export interface DemoTrade {
+  id: number;
+  symbol: string | null;
+  mint: string;
+  status: string;
+  opened_at: string | null;
+  closed_at: string | null;
+  cost_usd: number;
+  entry_price_usd: number;
+  exit_price_usd: number | null;
+  pnl_usd: number | null;
+  pnl_pct: number | null;
+  exit_reason: string | null;
+}
+
+export interface DemoReport {
+  demo: DemoState | null;
+  now?: string;
+  equity_usd?: number;
+  cash_usd?: number;
+  exposure_usd?: number;
+  pnl_usd?: number;
+  pnl_pct?: number;
+  unrealized_pnl_usd?: number;
+  open_positions?: number;
+  metrics?: {
+    total_trades: number;
+    wins: number;
+    losses: number;
+    win_rate: number | null;
+    realized_pnl_usd: number;
+    avg_win_usd: number | null;
+    avg_loss_usd: number | null;
+    max_drawdown_realized_usd: number;
+    total_fees_usd: number;
+    best_trade: { symbol: string | null; pnl_usd: number | null } | null;
+    worst_trade: { symbol: string | null; pnl_usd: number | null } | null;
+  };
+  trades?: DemoTrade[];
+  equity_curve?: { t: string | null; equity: number }[];
+  funnel?: {
+    checked: number;
+    filter: Record<string, number>;
+    scored: number;
+    tiers: Record<string, number>;
+    best_score: number | null;
+    min_score: number;
+    entries: number;
+  };
+  halted?: boolean;
+  halt_reason?: string | null;
+  position_sizing?: { max_position_pct: number; max_position_usd: number; max_open_positions: number; max_portfolio_exposure_pct: number };
 }

@@ -90,22 +90,32 @@ async def portfolio_state(
     scalp_enabled: bool = False,
     scalp_cooldown_minutes: float = 1.0,
     scalp_max_reentries: int = 3,
+    since: datetime | None = None,
 ) -> tuple[PortfolioState, dict[str, Any]]:
+    """`since` scopes history (closed trades, snapshots, trade counts) to a session, e.g. a demo run
+    on a fresh paper account, so results from an earlier account don't leak into its risk limits."""
     now = now or datetime.now(UTC)
     ds = day_start(now)
+    if since is not None and since > ds:
+        ds_hist = since
+    else:
+        ds_hist = ds
     opens = await open_positions(s, mode)
     exposure = sum(position_value(p) for p in opens)
     unrealized = sum(position_value(p) - p.cost_usd for p in opens)
     equity = cash_usd + exposure
-    closed_today = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED", Position.closed_at >= ds))).scalars())
+    closed_today = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED", Position.closed_at >= ds_hist))).scalars())
     realized_today = sum(p.realized_pnl_usd or 0 for p in closed_today)
     # day-start equity reconstructed from today's activity: equity now minus today's P&L
     unrealized_opened_today = sum(position_value(p) - p.cost_usd for p in opens if _aware(p.created_at) >= ds)
-    snap = (await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode, PortfolioSnapshot.created_at < ds)
+    snap = (await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode, PortfolioSnapshot.created_at < ds,
+                                                           *([PortfolioSnapshot.created_at >= since] if since is not None else []))
                             .order_by(PortfolioSnapshot.created_at.desc()).limit(1))).scalars().first()
     day_start_equity = snap.equity_usd if snap else equity - realized_today - unrealized_opened_today
-    trades_today = (await s.execute(select(func.count(Order.id)).where(Order.mode == mode, Order.side == "BUY", Order.status == "FILLED", Order.created_at >= ds))).scalar_one()
-    recent_closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at.desc()).limit(50))).scalars())
+    trades_today = (await s.execute(select(func.count(Order.id)).where(Order.mode == mode, Order.side == "BUY", Order.status == "FILLED", Order.created_at >= ds_hist))).scalar_one()
+    recent_closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED",
+                                                                 *([Position.closed_at >= since] if since is not None else []))
+                                          .order_by(Position.closed_at.desc()).limit(50))).scalars())
     cooldown_cut = now.timestamp() - cooldown_minutes * 60
     scalp_cut = now.timestamp() - scalp_cooldown_minutes * 60
     win_counts: dict[str, int] = {}

@@ -12,6 +12,8 @@ const ALLOWED: RegExp[] = [
   /^control\/(kill-switch|resume|mode|scan-now|scan-pause|scan-start|live\/authorize|live\/revoke)$/,
   /^proposals\/\d+\/(approve|reject)$/,
   /^positions\/\d+\/close$/,
+  /^demo$/,
+  /^demo\/(start|stop)$/,
 ];
 
 export function isAllowedPath(path: string): boolean {

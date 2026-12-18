@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.agents.base import AgentStatus, BaseAgent
 from app.agents.risk import PositionView
@@ -20,6 +20,7 @@ from app.db.models import (
     ApiIntegration,
     MarketSnapshot,
     Opportunity,
+    PaperAccount,
     Order,
     PerformanceMetric,
     PortfolioSnapshot,
@@ -44,6 +45,9 @@ from app.services import Services
 log = logging.getLogger(__name__)
 
 LIVE_CONFIRMATION_PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS"
+DEMO_MIN_BALANCE_USD = 10.0
+DEMO_MAX_BALANCE_USD = 1_000_000.0
+DEMO_MAX_HOURS = 48.0
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -421,20 +425,31 @@ class Supervisor(BaseAgent):
         return out
 
     # ------------------------------------------------------------------ risk + execution
+    async def paper_since(self) -> datetime | None:
+        """Creation time of the active paper account: paper history before it belongs to an older account."""
+        async with self.svc.db.session() as s:
+            acc = (await s.execute(select(PaperAccount).where(PaperAccount.active.is_(True)).order_by(PaperAccount.id.desc()))).scalars().first()
+            return _aware(acc.created_at) if acc is not None else None
+
     async def _portfolio(self, mode: str):  # noqa: ANN202
         cash = await self.cash_usd(mode)
+        since = await self.paper_since() if mode == "PAPER" else None
         async with self.svc.db.session() as s:
             return await portfolio_state(
                 s, mode, cash, self.cfg.token_cooldown_minutes,
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
+                since=since,
             )
 
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport) -> bool:
         cfg = self.cfg
         broker = self.execution_broker()
         mode = broker.mode if broker else cfg.mode.value
+        if mode == "PAPER" and self.demo_time_up():
+            await self.svc.logger.log("INFO", self.name, "demo_no_entry", f"{c.symbol or c.mint[:8]}: demo time is up, no new entries")
+            return False
         pf, _ = await self._portfolio(mode)
         dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg)
         label = c.symbol or c.mint[:8]
@@ -661,6 +676,10 @@ class Supervisor(BaseAgent):
     # ------------------------------------------------------------------ housekeeping
     async def housekeeping(self) -> None:
         now = datetime.now(UTC)
+        try:
+            await self.finish_demo_if_due()
+        except Exception as e:
+            await self.svc.logger.log("WARNING", self.name, "demo_error", f"demo finish check failed: {type(e).__name__}: {e}")
         try:  # keeps SOL/USD fresh for the dashboard and exercises Jupiter health
             await self.get_sol_price()
         except Exception as e:
@@ -699,14 +718,18 @@ class Supervisor(BaseAgent):
 
     async def snapshot_portfolio(self, mode: str) -> dict[str, Any]:
         cash = await self.cash_usd(mode)
+        since = await self.paper_since() if mode == "PAPER" else None
         async with self.svc.db.session() as s:
             pf, extra = await portfolio_state(
                 s, mode, cash, self.cfg.token_cooldown_minutes,
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
+                since=since,
             )
-            closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at))).scalars())
+            closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED",
+                                                                  *([Position.closed_at >= since] if since is not None else []))
+                                           .order_by(Position.closed_at))).scalars())
             m = metrics_from_closed(closed)
             s.add(PortfolioSnapshot(mode=mode, cash_usd=cash, positions_value_usd=pf.exposure_usd, equity_usd=pf.equity_usd,
                                     realized_pnl_usd=m["realized_pnl_usd"], unrealized_pnl_usd=extra["unrealized_pnl_usd"], open_positions=pf.open_positions))
@@ -833,6 +856,138 @@ class Supervisor(BaseAgent):
         return {"status": "EXECUTED" if ok else "FAILED"}
 
     # ------------------------------------------------------------------ status
+    # ------------------------------------------------------------------ demo sessions
+    # A demo is a timed PAPER run on a fresh virtual balance: it starts a new paper account, trades
+    # with the normal pipeline and risk rules, stops opening positions when time is up, then closes
+    # what is still open at market (paper) and keeps the report.
+    @property
+    def demo(self) -> dict[str, Any] | None:
+        return self.svc.config.runtime.get("demo")
+
+    def demo_time_up(self, now: datetime | None = None) -> bool:
+        d = self.demo
+        if not d or d.get("phase") not in ("RUNNING", "ENDING"):
+            return False
+        return (now or datetime.now(UTC)) >= datetime.fromisoformat(d["ends_at"])
+
+    async def start_demo(self, balance_usd: float, hours: float, actor: str = "USER") -> dict[str, Any]:
+        if not (DEMO_MIN_BALANCE_USD <= balance_usd <= DEMO_MAX_BALANCE_USD):
+            raise ValueError(f"balance must be between ${DEMO_MIN_BALANCE_USD:,.0f} and ${DEMO_MAX_BALANCE_USD:,.0f}")
+        if not (0 < hours <= DEMO_MAX_HOURS):
+            raise ValueError(f"hours must be > 0 and ≤ {DEMO_MAX_HOURS:.0f}")
+        if self.cfg.mode == TradingMode.LIVE or self.svc.config.runtime.get("live_authorized"):
+            raise ValueError("revoke LIVE trading before starting a demo")
+        # close whatever the previous paper account still holds, so the new account starts flat
+        async with self.svc.db.session() as s:
+            open_ids = list((await s.execute(select(Position.id).where(Position.mode == "PAPER", Position.status.in_(("OPEN", "CLOSING"))))).scalars())
+        for pid in open_ids:
+            if not await self.close_position(pid, "DEMO_RESET"):
+                raise ValueError(f"could not close open paper position #{pid}; try again in a moment")
+        now = datetime.now(UTC)
+        async with self.svc.db.session() as s:
+            for acc in (await s.execute(select(PaperAccount).where(PaperAccount.active.is_(True)))).scalars():
+                acc.active = False
+            s.add(PaperAccount(starting_balance_usd=balance_usd, cash_usd=balance_usd, active=True, created_at=now))
+        if self.cfg.mode != TradingMode.PAPER:
+            await self.set_mode(TradingMode.PAPER, actor)
+        await self.svc.config.update_trading({"paper_starting_balance_usd": balance_usd}, actor)
+        if self.svc.risk.halted:
+            await self.resume(actor)  # a halt from the previous paper account does not apply to a new one
+        self.scan_paused = False
+        demo = {"phase": "RUNNING", "starting_balance_usd": balance_usd, "hours": hours,
+                "started_at": now.isoformat(), "ends_at": (now + timedelta(hours=hours)).isoformat(),
+                "ended_at": None, "end_reason": None, "final_equity_usd": None}
+        await self.svc.config.set_runtime(demo=demo)
+        await self.svc.logger.log("WARNING", self.name, "demo_started",
+                                  f"Demo started by {actor}: ${balance_usd:,.2f} virtual balance for {hours:g}h (PAPER)", demo)
+        with contextlib.suppress(Exception):
+            await self.snapshot_portfolio("PAPER")
+        return demo
+
+    async def stop_demo(self, actor: str = "USER") -> dict[str, Any]:
+        d = self.demo
+        if not d or d.get("phase") not in ("RUNNING", "ENDING"):
+            raise ValueError("no demo is running")
+        await self.svc.config.set_runtime(demo={**d, "ends_at": datetime.now(UTC).isoformat(), "end_reason": f"stopped early by {actor}"})
+        await self.finish_demo_if_due()
+        return self.demo or {}
+
+    async def finish_demo_if_due(self) -> None:
+        d = self.demo
+        if not d or d.get("phase") not in ("RUNNING", "ENDING") or not self.demo_time_up():
+            return
+        if d.get("phase") == "RUNNING":
+            d = {**d, "phase": "ENDING"}
+            await self.svc.config.set_runtime(demo=d)
+            await self.svc.logger.log("WARNING", self.name, "demo_ending", "Demo time is up: no new entries, closing open paper positions")
+        async with self.svc.db.session() as s:
+            open_ids = list((await s.execute(select(Position.id).where(Position.mode == "PAPER", Position.status == "OPEN"))).scalars())
+        for pid in open_ids:
+            await self.close_position(pid, "DEMO_END")  # a failed exit stays OPEN and is retried next housekeeping
+        async with self.svc.db.session() as s:
+            left = (await s.execute(select(Position.id).where(Position.mode == "PAPER", Position.status.in_(("OPEN", "CLOSING"))))).first()
+        if left is not None:
+            return
+        snap = await self.snapshot_portfolio("PAPER")
+        d = {**d, "phase": "FINISHED", "ended_at": datetime.now(UTC).isoformat(),
+             "end_reason": d.get("end_reason") or "time is up", "final_equity_usd": round(snap["equity"], 4)}
+        await self.svc.config.set_runtime(demo=d)
+        pnl = snap["equity"] - d["starting_balance_usd"]
+        await self.svc.logger.log("WARNING", self.name, "demo_finished",
+                                  f"Demo finished: ${d['starting_balance_usd']:,.2f} → ${snap['equity']:,.2f} ({pnl:+,.2f})", d)
+
+    async def demo_report(self) -> dict[str, Any]:
+        d = self.demo
+        if not d:
+            return {"demo": None}
+        start = datetime.fromisoformat(d["started_at"])
+        end = datetime.fromisoformat(d["ended_at"]) if d.get("ended_at") else None
+        cash = await self.cash_usd("PAPER")
+        async with self.svc.db.session() as s:
+            pf, extra = await portfolio_state(s, "PAPER", cash, self.cfg.token_cooldown_minutes, since=start)
+            positions = list((await s.execute(select(Position).where(Position.mode == "PAPER", Position.created_at >= start)
+                                              .order_by(Position.created_at))).scalars())
+            closed = sorted((p for p in positions if p.status == "CLOSED"), key=lambda p: _aware(p.closed_at) or start)
+            curve = list((await s.execute(select(PortfolioSnapshot.created_at, PortfolioSnapshot.equity_usd)
+                                          .where(PortfolioSnapshot.mode == "PAPER", PortfolioSnapshot.created_at >= start,
+                                                 *([PortfolioSnapshot.created_at <= end] if end else []))
+                                          .order_by(PortfolioSnapshot.created_at))).all())
+            window = [SecurityCheck.created_at >= start, *([SecurityCheck.created_at <= end] if end else [])]
+            verdicts = dict((await s.execute(select(SecurityCheck.verdict, func.count(SecurityCheck.id)).where(*window)
+                                             .group_by(SecurityCheck.verdict))).all())
+            a_window = [AnalysisResult.created_at >= start, *([AnalysisResult.created_at <= end] if end else [])]
+            tiers = dict((await s.execute(select(AnalysisResult.tier, func.count(AnalysisResult.id)).where(*a_window)
+                                          .group_by(AnalysisResult.tier))).all())
+            best_score = (await s.execute(select(func.max(AnalysisResult.score)).where(*a_window))).scalar()
+        equity = d["final_equity_usd"] if d.get("phase") == "FINISHED" and d.get("final_equity_usd") is not None else pf.equity_usd
+        pnl = equity - d["starting_balance_usd"]
+        m = metrics_from_closed(closed)
+        trades = [{
+            "id": p.id, "symbol": p.token.symbol, "mint": p.token.mint, "status": p.status,
+            "opened_at": _aware(p.created_at).isoformat() if p.created_at else None,
+            "closed_at": _aware(p.closed_at).isoformat() if p.closed_at else None,
+            "cost_usd": round(p.cost_usd, 4), "entry_price_usd": p.entry_price_usd, "exit_price_usd": p.exit_price_usd,
+            "pnl_usd": round(p.realized_pnl_usd, 4) if p.realized_pnl_usd is not None else round(position_value(p) - p.cost_usd, 4),
+            "pnl_pct": round(((p.realized_pnl_usd if p.realized_pnl_usd is not None else position_value(p) - p.cost_usd) / p.cost_usd) * 100, 2) if p.cost_usd else None,
+            "exit_reason": p.exit_reason,
+        } for p in reversed(positions)]
+        return {
+            "demo": d,
+            "now": datetime.now(UTC).isoformat(),
+            "equity_usd": round(equity, 4), "cash_usd": round(cash, 4), "exposure_usd": round(pf.exposure_usd, 4),
+            "pnl_usd": round(pnl, 4), "pnl_pct": round(pnl / d["starting_balance_usd"] * 100, 3),
+            "unrealized_pnl_usd": round(extra["unrealized_pnl_usd"], 4), "open_positions": pf.open_positions,
+            "metrics": m, "trades": trades,
+            "equity_curve": [{"t": _aware(t).isoformat(), "equity": e} for t, e in curve],
+            "funnel": {"checked": sum(verdicts.values()), "filter": verdicts, "scored": sum(tiers.values()), "tiers": tiers,
+                       "best_score": round(best_score, 2) if best_score is not None else None, "min_score": self.cfg.min_score,
+                       "entries": len(positions)},
+            "halted": self.svc.risk.halted, "halt_reason": self.svc.risk.halt_reason,
+            "position_sizing": {"max_position_pct": self.cfg.max_position_pct, "max_position_usd": self.cfg.max_position_usd,
+                                "max_open_positions": self.cfg.max_open_positions,
+                                "max_portfolio_exposure_pct": self.cfg.max_portfolio_exposure_pct},
+        }
+
     def status(self) -> dict[str, Any]:
         rt = self.svc.config.runtime
         return {
@@ -853,6 +1008,7 @@ class Supervisor(BaseAgent):
             "last_monitor_at": self.last_monitor_at.isoformat() if self.last_monitor_at else None,
             "sol_price_usd": self.sol_price,
             "logger_write_failures": self.svc.logger.write_failures,
+            "demo": rt.get("demo"),
         }
 
     def agent_cards(self) -> list[dict[str, Any]]:

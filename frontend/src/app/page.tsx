@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { AgentGrid } from "@/components/AgentGrid";
+import { Demo } from "@/components/Demo";
 import { AnalystPanel, ExecutorPanel, FilterPanel, IntegrationsPanel, LoggerPanel, MarketFlow, PerformancePanel, ProposalsPanel, RiskPanel, ScoutPanel } from "@/components/Panels";
 import { Settings } from "@/components/Settings";
 import { TokenDetailModal, type SelectedToken } from "@/components/TokenDetailModal";
@@ -9,7 +10,7 @@ import { TopBar } from "@/components/TopBar";
 import { TradeHistory } from "@/components/TradeHistory";
 import { useDashboard } from "@/hooks/useDashboard";
 
-const TABS = ["Terminal", "Trade History", "Settings"] as const;
+const TABS = ["Terminal", "Demo", "Trade History", "Settings"] as const;
 
 export default function Home() {
   const { data, error, connection, lastOk, refresh } = useDashboard(3000);
@@ -60,6 +61,7 @@ export default function Home() {
           <LoggerPanel logs={data?.logs} />
         </>
       )}
+      {tab === "Demo" && <Demo onChanged={changed} />}
       {tab === "Trade History" && <TradeHistory refreshKey={tick + (data ? data.status.scan_count + data.status.monitor_count : 0)} />}
       {tab === "Settings" && <Settings d={data} onChanged={changed} />}
       <TokenDetailModal selection={selected} dashboard={data} onClose={() => setSelected(null)} />
