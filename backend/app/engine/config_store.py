@@ -6,7 +6,16 @@ from typing import Any
 
 from app.db.models import ConfigEntry
 from app.db.session import Database
-from app.schemas.config import PAPER_TEST_PRESET, PAPER_TEST_PRESET_ID, TradingConfig, TradingMode
+from app.schemas.config import (
+    PAPER_TEST_PRESET,
+    PAPER_TEST_PRESET_2,
+    PAPER_TEST_PRESET_2_ID,
+    PAPER_TEST_PRESET_3,
+    PAPER_TEST_PRESET_3_ID,
+    PAPER_TEST_PRESET_ID,
+    TradingConfig,
+    TradingMode,
+)
 
 TRADING_KEY = "trading"
 RUNTIME_KEY = "runtime"
@@ -55,13 +64,17 @@ class ConfigStore:
                 self.runtime.update(r.value)
             else:
                 s.add(ConfigEntry(key=RUNTIME_KEY, value=self.runtime, updated_by="system"))
-            if self.runtime.get("preset_applied") != PAPER_TEST_PRESET_ID:
+            steps = [("preset_applied", PAPER_TEST_PRESET_ID, PAPER_TEST_PRESET), ("preset2_applied", PAPER_TEST_PRESET_2_ID, PAPER_TEST_PRESET_2),
+                     ("preset3_applied", PAPER_TEST_PRESET_3_ID, PAPER_TEST_PRESET_3)]
+            todo = [x for x in steps if self.runtime.get(x[0]) != x[1]]
+            if todo:
                 # one-time: move an existing installation onto the agreed paper-test values (never enables LIVE)
-                self.trading = TradingConfig.model_validate(deep_merge(self.trading.model_dump(mode="json"), PAPER_TEST_PRESET))
-                self.runtime["preset_applied"] = PAPER_TEST_PRESET_ID
+                for key, pid, values in todo:
+                    self.trading = TradingConfig.model_validate(deep_merge(self.trading.model_dump(mode="json"), values))
+                    self.runtime[key] = pid
                 trow = t or await s.get(ConfigEntry, TRADING_KEY)
                 if trow is not None:
-                    trow.value, trow.updated_by = self.trading.model_dump(mode="json"), f"preset:{PAPER_TEST_PRESET_ID}"
+                    trow.value, trow.updated_by = self.trading.model_dump(mode="json"), f"preset:{todo[-1][1]}"
                 rrow = r or await s.get(ConfigEntry, RUNTIME_KEY)
                 if rrow is not None:
                     rrow.value = dict(self.runtime)

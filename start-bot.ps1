@@ -24,13 +24,12 @@ Push-Location $backend
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "alembic upgrade failed" }
 Pop-Location
 
-if (-not (Test-Path (Join-Path $frontend ".next\BUILD_ID"))) {
-    Write-Host "Building the dashboard (first run)..."
-    Push-Location $frontend
-    npm run build
-    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "frontend build failed" }
-    Pop-Location
-}
+# Always rebuild: `npm start` serves the last build, so without this every dashboard change stays invisible.
+Write-Host "Building the dashboard (about a minute)..."
+Push-Location $frontend
+npm run build
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "frontend build failed" }
+Pop-Location
 
 Start-Process powershell -WorkingDirectory $backend -ArgumentList "-NoExit", "-Command",
     "`$Host.UI.RawUI.WindowTitle='GROK BOT backend'; & '$python' -m uvicorn app.main:app_factory --factory --host 127.0.0.1 --port 8000"

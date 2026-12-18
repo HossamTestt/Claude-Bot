@@ -85,7 +85,7 @@ async def test_paper_preset_applies_once_and_keeps_later_edits(db):
     async with db.session() as s:  # an older installation with its own saved values
         old = TradingConfig(max_position_usd=250, snipe_position_pct=5, snipe_max_open_positions=5, strategy="SNIPE")
         s.add(ConfigEntry(key="trading", value=old.model_dump(mode="json"), updated_by="user"))
-        s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False}, updated_by="system"))
+        s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset3_applied": "paper-test-2026-12-18c"}, updated_by="system"))
     store = ConfigStore(db)
     await store.load()
     t = store.trading
@@ -107,3 +107,48 @@ async def test_stale_saved_setting_does_not_reset_the_config(db):
     store = ConfigStore(db)
     await store.load()
     assert store.trading.max_open_positions == 7
+
+
+@pytest.mark.asyncio
+async def test_second_preset_loosens_entry_filters_but_never_touches_risk_limits(db):
+    from app.schemas.config import PAPER_TEST_PRESET_ID
+
+    risk = {"snipe_stop_loss_pct": 10.0, "snipe_position_pct": 1.0, "snipe_max_exposure_pct": 5.0, "snipe_max_daily_drawdown_pct": 5.0,
+            "snipe_max_consecutive_losses": 3, "snipe_max_open_positions": 2, "max_daily_drawdown_pct": 5.0}
+    async with db.session() as s:  # his installation: step 1 already applied, mode left on APPROVAL
+        saved = TradingConfig(strategy="SNIPE", mode="APPROVAL", **risk)
+        s.add(ConfigEntry(key="trading", value=saved.model_dump(mode="json"), updated_by="user"))
+        s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset_applied": PAPER_TEST_PRESET_ID,
+                                       "preset3_applied": "paper-test-2026-12-18c"},
+                          updated_by="system"))
+    store = ConfigStore(db)
+    await store.load()
+    t = store.trading
+    assert (t.snipe_min_holders, t.early_min_market_cap_usd, t.early_min_age_minutes, t.early_max_progress_pct) == (100, 15_000, 5.0, 85.0)
+    assert t.mode == "PAPER" and t.strategy == "SNIPE"
+    for k, v in risk.items():
+        assert getattr(t, k) == v, k  # risk limits are exactly what they were
+    await store.update_trading({"early_min_market_cap_usd": 20_000}, "user")
+    again = ConfigStore(db)
+    await again.load()
+    assert again.trading.early_min_market_cap_usd == 20_000  # applied once; later edits stay
+
+
+@pytest.mark.asyncio
+async def test_third_preset_switches_a_standard_install_to_the_pump_fun_launch_profile(db):
+    from app.schemas.config import PAPER_TEST_PRESET_2_ID, PAPER_TEST_PRESET_ID
+
+    async with db.session() as s:  # saved strategy STANDARD: the launch pipeline never ran
+        s.add(ConfigEntry(key="trading", value=TradingConfig().model_dump(mode="json"), updated_by="user"))
+        s.add(ConfigEntry(key="runtime", value={"halted": False, "live_authorized": False, "preset_applied": PAPER_TEST_PRESET_ID,
+                                                "preset2_applied": PAPER_TEST_PRESET_2_ID}, updated_by="system"))
+    store = ConfigStore(db)
+    await store.load()
+    t = store.trading
+    assert t.strategy == "SNIPE" and t.mode == "PAPER" and [p.value for p in t.snipe_profiles] == ["PUMP_FUN_EARLY_LAUNCH"]
+    assert (t.early_min_market_cap_usd, t.early_min_age_minutes, t.snipe_position_pct) == (6_000, 2.0, 5.0)
+    assert t.snipe_stop_loss_pct == 12.0 and t.snipe_take_profit_pct == 20.0
+    await store.update_trading({"strategy": "STANDARD"}, "user")
+    again = ConfigStore(db)
+    await again.load()
+    assert again.trading.strategy == "STANDARD"  # applied once; later edits stay

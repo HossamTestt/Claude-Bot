@@ -126,8 +126,16 @@ async def dashboard(req: Request) -> dict[str, Any]:
              "facts": c.verified_facts, "unavailable": c.unavailable, "at": iso(c.created_at)} for c, t in checks]}
 
         # ---- analyst ----
-        anas = list((await s.execute(select(AnalysisResult, Token).join(Token, Token.id == AnalysisResult.token_id)
-                                     .order_by(desc(AnalysisResult.created_at)).limit(20))).all())
+        seen_mints: set[str] = set()
+        anas = []
+        for a, t in (await s.execute(select(AnalysisResult, Token).join(Token, Token.id == AnalysisResult.token_id)
+                                     .order_by(desc(AnalysisResult.created_at)).limit(200))).all():
+            if t.mint in seen_mints:  # one row per coin: its latest analysis
+                continue
+            seen_mints.add(t.mint)
+            anas.append((a, t))
+            if len(anas) >= 20:
+                break
         out["analyst"] = [{"id": a.id, "symbol": t.symbol, "mint": t.mint, "score": a.score, "tier": a.tier, "confidence": a.confidence,
                            "factors": a.factors, "explanation": a.explanation, "warnings": a.warnings, "ai_review": a.ai_review,
                            "at": iso(a.created_at)} for a, t in anas]

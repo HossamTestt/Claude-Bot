@@ -12,6 +12,7 @@ const ALLOWED: RegExp[] = [
   /^control\/(kill-switch|resume|mode|scan-now|scan-pause|scan-start|live\/authorize|live\/revoke)$/,
   /^proposals\/\d+\/(approve|reject)$/,
   /^positions\/\d+\/close$/,
+  /^funds$/,  // read-only wallet overview; withdrawals are Telegram/API only, never through the browser proxy
   /^demo$/,
   /^demo\/(start|stop)$/,
   /^scalp-targets$/,

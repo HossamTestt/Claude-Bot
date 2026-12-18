@@ -27,12 +27,20 @@ const EXIT_LABEL: Record<string, string> = {
 const tone = (v: number | null | undefined) => (v === null || v === undefined ? "text-muted" : v > 0 ? "text-up" : v < 0 ? "text-down" : "text-bone");
 
 // ------------------------------------------------------------------ hero: money + market mood
+/** Which money the big number is: real wallet, a running demo (virtual balance) or the plain paper account (virtual). */
+export function accountLabel(d: Dashboard | null): string {
+  if (d?.portfolio?.mode === "LIVE") return "Wallet value (real money)";
+  const demo = d?.status.demo;
+  if (demo && (demo.phase === "RUNNING" || demo.phase === "ENDING")) return `Demo account (virtual money, started with ${usd(demo.starting_balance_usd, 0)})`;
+  return "Paper account value (virtual money)";
+}
+
 export function Hero({ d }: { d: Dashboard | null }) {
   const pf = d?.portfolio;
   return (
     <section className="grid gap-x-10 gap-y-8 px-1 py-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]" aria-label="Summary">
       <div>
-        <div className="text-[13px] text-muted">{pf?.mode === "LIVE" ? "Wallet value" : "Paper account value"}</div>
+        <div className="text-[13px] text-muted">{accountLabel(d)}</div>
         <div className="num mt-1 text-5xl font-light text-bone">{pf?.unavailable ? "n/a" : usd(pf?.equity_usd)}</div>
         {pf?.unavailable ? (
           <p className="mt-3 text-[13px] text-down">Account value unavailable ({pf.unavailable}).</p>

@@ -151,6 +151,8 @@ class TradingConfig(BaseModel):
     # Never buys at launch: the token is watched for early_observation_seconds first.
     early_observation_seconds: int = Field(60, ge=10, le=3600)
     early_max_age_minutes: float = Field(15, gt=0, le=240)
+    early_min_age_minutes: float = Field(0.0, ge=0, le=240)  # 0 = off; launches younger than this are not even evaluated yet
+    early_min_market_cap_usd: float = Field(0.0, ge=0)  # 0 = off; curve price x total supply, in USD (a bonding-curve token's market cap)
     early_max_new_per_scan: int = Field(3, ge=1, le=50)  # launches sampled per scan (RPC budget)
     early_tx_sample: int = Field(30, ge=5, le=200)  # recent curve transactions parsed per evaluation
     early_min_progress_pct: float = Field(3.0, ge=0, le=100)  # bonding-curve progress window
@@ -297,4 +299,35 @@ PAPER_TEST_PRESET: dict = {
     "snipe_max_top10_holder_pct": 40, "snipe_max_single_holder_pct": 15,
     "snipe_min_buys_m5": 10, "snipe_min_buy_ratio": 1.3, "snipe_min_m5_change_pct": 2.0, "snipe_max_m5_change_pct": 15.0,
     "snipe_min_ta_score": 65, "snipe_max_rsi": 75, "snipe_min_room_to_resistance_pct": 8.0,
+}
+
+
+# Second one-time step (same day): entry filters loosened a little and the two new Pump.fun launch filters switched on. Risk limits
+# (position size, stop-loss, exposure, daily drawdown, loss streak) are deliberately NOT touched. Applied once, later edits are kept.
+PAPER_TEST_PRESET_2_ID = "paper-test-2026-12-18b"
+PAPER_TEST_PRESET_2: dict = {
+    "mode": "PAPER",  # APPROVAL would wait for a tap on every entry, so a paper test would mostly expire unattended
+    "snipe_min_holders": 100, "snipe_min_txns_h1": 40, "snipe_min_volume_h1_usd": 3_000,
+    "snipe_min_buys_m5": 8, "snipe_min_buy_ratio": 1.2, "snipe_min_m5_change_pct": 1.0,
+    "snipe_min_ta_score": 60, "snipe_min_room_to_resistance_pct": 6.0,
+    # Pump.fun early launch: watched >= 5 min, market cap >= $15k. On a bonding curve that is roughly 50-65% of the curve
+    # (depends on the SOL price), hence the higher progress ceiling.
+    "early_min_age_minutes": 5.0, "early_min_market_cap_usd": 15_000, "early_min_progress_pct": 0.0, "early_max_progress_pct": 85.0,
+    "early_min_buys": 12, "early_min_sells": 2, "early_min_buy_ratio": 1.2, "early_min_unique_buyers": 10,
+    "early_min_momentum_pct": 1.0, "early_max_top10_pct": 40.0, "early_max_single_holder_pct": 12.0,
+}
+
+
+# Third one-time step: the saved strategy was STANDARD, which never looks at bonding-curve launches at all, so the Pump.fun
+# profile was idle. Switches to SNIPE on the Pump.fun early-launch profile and sets realistic, still-protected values:
+# market cap >= $6k, watched >= 2 min, real buyers and holder spread, quick profit then out. PAPER only, never enables LIVE.
+PAPER_TEST_PRESET_3_ID = "paper-test-2026-12-18c"
+PAPER_TEST_PRESET_3: dict = {
+    "mode": "PAPER", "autonomous": True, "strategy": "SNIPE", "snipe_profiles": ["PUMP_FUN_EARLY_LAUNCH"],
+    "early_min_age_minutes": 2.0, "early_min_market_cap_usd": 6_000, "early_min_progress_pct": 0.0, "early_max_progress_pct": 85.0,
+    "early_min_buys": 10, "early_min_sells": 2, "early_min_buy_ratio": 1.2, "early_min_unique_buyers": 10,
+    "early_min_momentum_pct": 1.0, "early_max_top10_pct": 40.0, "early_max_single_holder_pct": 12.0,
+    "snipe_position_pct": 5.0, "snipe_max_position_usd": 25, "snipe_max_open_positions": 3, "snipe_max_exposure_pct": 20.0,
+    "snipe_take_profit_pct": 20.0, "snipe_stop_loss_pct": 12.0, "snipe_trailing_activation_pct": 12.0, "snipe_trailing_distance_pct": 5.0,
+    "snipe_max_hold_minutes": 15,
 }

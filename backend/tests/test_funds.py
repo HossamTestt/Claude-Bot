@@ -369,7 +369,7 @@ async def test_deposit_does_not_hide_a_real_loss(db):
 
 @pytest.mark.asyncio
 async def test_paper_mode_ignores_transfers(db):
-    from app.engine.portfolio import day_start, portfolio_state
+    from app.engine.portfolio import portfolio_state
 
     async with db.session() as s:
         s.add(FundTransfer(kind="DEPOSIT", status="CONFIRMED", amount_lamports=10 * SOL, counterparty=SENDER, signature="d8", block_time=datetime.now(UTC)))

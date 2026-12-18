@@ -426,7 +426,10 @@ class Supervisor(BaseAgent):
             profile, why = classify_dex_profile(c, cfg, pinned=is_pinned)
             snipe_blockers = dex_profile_filters(profile, c, sec, cfg, pinned=is_pinned) if profile else [f"no SNIPE profile: {why}"]
             if is_pinned and snipe_blockers:
-                self._pin_note(c.mint, "rejected", "; ".join(snipe_blockers[:3]))
+                if (c.market.dex_id or "").lower() == "pumpfun":
+                    self._pin_note(c.mint, "watching", "still on the Pump.fun bonding curve: judged by the on-chain launch rules")
+                else:
+                    self._pin_note(c.mint, "rejected", "; ".join(snipe_blockers[:3]))
         async with self.svc.db.session() as s:
             chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
                                 verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
@@ -575,6 +578,7 @@ class Supervisor(BaseAgent):
             return out
         now = datetime.now(UTC)
         self.launches.ingest(self.svc.pumpportal.recent_events(limit=250), now, cfg.early_max_age_minutes)
+        self.launches.sync_pinned({e["mint"]: e.get("symbol") for e in self.pinned_entries()}, now)  # coins you picked, whatever their age
         for t in self.launches.need_snapshot(cfg.early_max_new_per_scan):
             t.attempts += 1
             try:
@@ -620,7 +624,7 @@ class Supervisor(BaseAgent):
         quick = LaunchObservation(mint=t.mint, curve=curve, flow=None, holders=None, creator=creator,
                                   age_minutes=(now - t.seen_at).total_seconds() / 60, momentum_pct=momentum, observed_seconds=observed,
                                   sol_price_usd=sol_usd, activity_checked=False)
-        if curve_issues(quick, cfg, size_usd)[0]:
+        if curve_issues(quick, cfg, size_usd, t.pinned)[0]:
             return quick, None
         errors: list[str] = []
         flow = holders = None
@@ -659,7 +663,7 @@ class Supervisor(BaseAgent):
         obs, err = await self._observe_launch(t, sol, size_usd)
         if obs is None:
             return [err or "observation failed"], "", None, None
-        issues, summary = evaluate_launch(obs, cfg, size_usd)
+        issues, summary = evaluate_launch(obs, cfg, size_usd, t.pinned)
         c = self._launch_candidate(t, obs)
         sec = await self.svc.filter.check(c, cfg.filters)
         f = sec.verified_facts or {}
@@ -699,8 +703,10 @@ class Supervisor(BaseAgent):
         issues, summary, c, sec = await self._launch_issues(t, size)
         if c is None or sec is None:
             out["rejected"] += 1
-            if t.evaluations >= 3:
+            if t.evaluations >= 3 and not t.pinned:
                 t.done = True
+            if t.pinned:
+                self._pin_note(t.mint, "waiting", "on the bonding curve: " + "; ".join(issues[:3]))
             await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: PUMP_FUN_EARLY_LAUNCH skip — {'; '.join(issues[:3])}",
                                       {"mint": t.mint, "profile": SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value, "reasons": issues})
             return out
@@ -722,6 +728,8 @@ class Supervisor(BaseAgent):
             out["rejected"] += 1
             if is_terminal(issues):
                 t.done = True
+            if t.pinned:
+                self._pin_note(t.mint, "rejected" if is_terminal(issues) else "waiting", "on the bonding curve: " + "; ".join(issues[:3]))
             await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: PUMP_FUN_EARLY_LAUNCH skip — {'; '.join(issues[:4])}",
                                       {"mint": t.mint, "profile": SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value, "reasons": issues})
             return out
@@ -746,6 +754,9 @@ class Supervisor(BaseAgent):
         if entered:
             t.done = True
             out["entries"] += 1
+        if t.pinned:
+            self._pin_note(t.mint, "bought" if entered else "blocked",
+                           f"on the bonding curve: {summary}" if entered else "setup found, but the risk check or execution said no (see the event log)")
         return out
 
     # ------------------------------------------------------------------ risk + execution

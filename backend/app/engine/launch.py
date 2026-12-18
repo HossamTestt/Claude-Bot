@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.integrations.pumpfun import LaunchObservation
+from app.integrations.pumpfun import TOKEN_DECIMALS, LaunchObservation
 from app.schemas.config import TradingConfig
 
 
@@ -27,6 +27,7 @@ class TrackedLaunch:
     evaluations: int = 0
     attempts: int = 0  # curve snapshot attempts
     done: bool = False  # entered, or rejected for a reason that will not change (rug signs, curve complete)
+    pinned: bool = False  # you picked this coin to scalp: age and market-cap floors do not apply, every other check does
     notes: list[str] = field(default_factory=list)
 
 
@@ -59,25 +60,38 @@ class LaunchTracker:
 
     def prune(self, now: datetime, max_age_minutes: float) -> None:
         cutoff = now - timedelta(minutes=max_age_minutes)
-        for m in [m for m, t in self.launches.items() if t.seen_at < cutoff]:
+        for m in [m for m, t in self.launches.items() if t.seen_at < cutoff and not t.pinned]:
             del self.launches[m]
         if len(self.launches) > self.max_tracked:
-            for m in sorted(self.launches, key=lambda k: self.launches[k].seen_at)[: len(self.launches) - self.max_tracked]:
+            for m in sorted((k for k in self.launches if not self.launches[k].pinned), key=lambda k: self.launches[k].seen_at)[
+                    : len(self.launches) - self.max_tracked]:
                 del self.launches[m]
+
+    def sync_pinned(self, picked: dict[str, str | None], now: datetime) -> None:
+        """Coins you picked to scalp are tracked whatever their age (never pruned) until the pick expires or is removed."""
+        for mint, symbol in picked.items():
+            t = self.launches.get(mint)
+            if t is None:
+                self.launches[mint] = TrackedLaunch(mint=mint, symbol=symbol, name=None, creator_hint=None, seen_at=now, pinned=True)
+            else:
+                t.pinned = True
+        for mint in [m for m, t in self.launches.items() if t.pinned and m not in picked]:
+            del self.launches[mint]
 
     def need_snapshot(self, limit: int) -> list[TrackedLaunch]:
         """Newest launches that have no first price snapshot yet."""
         out = [t for t in self.launches.values() if t.snapshot_at is None and not t.done]
-        out.sort(key=lambda t: t.seen_at, reverse=True)
+        out.sort(key=lambda t: (t.pinned, t.seen_at), reverse=True)  # your picks first
         return out[:limit]
 
     def ready(self, now: datetime, cfg: TradingConfig, limit: int) -> list[TrackedLaunch]:
         """Launches whose observation window is over (re-checked at most every observation window)."""
         win = timedelta(seconds=cfg.early_observation_seconds)
+        min_age = timedelta(minutes=cfg.early_min_age_minutes)  # too young: skip without spending RPC reads on it
         out = [t for t in self.launches.values()
-               if not t.done and t.snapshot_at is not None and now - t.snapshot_at >= win
+               if not t.done and t.snapshot_at is not None and now - t.snapshot_at >= win and (t.pinned or now - t.seen_at >= min_age)
                and (t.last_eval_at is None or now - t.last_eval_at >= win)]
-        out.sort(key=lambda t: t.seen_at, reverse=True)
+        out.sort(key=lambda t: (t.pinned, t.seen_at), reverse=True)
         return out[:limit]
 
 
@@ -90,15 +104,21 @@ def is_terminal(issues: list[str]) -> bool:
     return any(any(mark in i for mark in TERMINAL_MARKERS) for i in issues)
 
 
-def curve_issues(obs: LaunchObservation, cfg: TradingConfig, size_usd: float) -> tuple[list[str], float | None]:
-    """Checks that need only the curve account (one RPC read). Returns (issues, round-trip cost %)."""
+def curve_issues(obs: LaunchObservation, cfg: TradingConfig, size_usd: float, pinned: bool = False) -> tuple[list[str], float | None]:
+    """Checks that need only the curve account (one RPC read). Returns (issues, round-trip cost %).
+
+    pinned = you picked this coin: the launch-age window and the market-cap floor are waived, everything else still applies."""
     issues: list[str] = []
     c = obs.curve
     # --- age / curve state ---
-    if obs.age_minutes is None:
+    if pinned:
+        pass
+    elif obs.age_minutes is None:
         issues.append("launch age unknown")
     elif obs.age_minutes > cfg.early_max_age_minutes:
         issues.append(f"launch {obs.age_minutes:.0f} min old (> {cfg.early_max_age_minutes:g}): no longer early")
+    elif obs.age_minutes < cfg.early_min_age_minutes:
+        issues.append(f"launch only {obs.age_minutes:.1f} min old (< {cfg.early_min_age_minutes:g}): too young, re-checked later")
     if obs.observed_seconds < cfg.early_observation_seconds:
         issues.append(f"observed only {obs.observed_seconds:.0f}s (< {cfg.early_observation_seconds}s)")
     if c.complete:
@@ -106,6 +126,13 @@ def curve_issues(obs: LaunchObservation, cfg: TradingConfig, size_usd: float) ->
     prog = c.progress_pct
     if not cfg.early_min_progress_pct <= prog <= cfg.early_max_progress_pct:
         issues.append(f"curve progress {prog:.1f}% outside {cfg.early_min_progress_pct:g}-{cfg.early_max_progress_pct:g}%")
+    if cfg.early_min_market_cap_usd > 0 and not pinned:
+        px = obs.price_usd
+        mcap = px * c.token_total_supply / 10**TOKEN_DECIMALS if px else None
+        if mcap is None:
+            issues.append("market cap unknown (no curve price)")
+        elif mcap < cfg.early_min_market_cap_usd:
+            issues.append(f"market cap ${mcap:,.0f} < ${cfg.early_min_market_cap_usd:,.0f}")
     if c.real_sol < cfg.early_min_real_sol:
         issues.append(f"real SOL in curve {c.real_sol:.2f} < {cfg.early_min_real_sol:g} (too little to sell into)")
     # --- executable sell: buy our size and sell it straight back on the current reserves ---
@@ -126,12 +153,12 @@ def curve_issues(obs: LaunchObservation, cfg: TradingConfig, size_usd: float) ->
     return issues, rt
 
 
-def evaluate_launch(obs: LaunchObservation, cfg: TradingConfig, size_usd: float) -> tuple[list[str], str]:
+def evaluate_launch(obs: LaunchObservation, cfg: TradingConfig, size_usd: float, pinned: bool = False) -> tuple[list[str], str]:
     """Return (blocking issues, summary). Empty issues = launch qualifies. Missing data is an issue, never a pass."""
     issues: list[str] = list(obs.errors)
     c = obs.curve
     prog = c.progress_pct
-    cheap, rt = curve_issues(obs, cfg, size_usd)
+    cheap, rt = curve_issues(obs, cfg, size_usd, pinned)
     issues += cheap
     mo = obs.momentum_pct
     f = obs.flow

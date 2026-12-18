@@ -227,3 +227,129 @@ def test_missing_data_is_never_a_pass():
     text = " | ".join(issues)
     for needle in ("age unknown", "trade activity unavailable", "holder distribution unavailable", "momentum"):
         assert needle in text
+
+
+# ---------------------------------------------------------------- minimum age / minimum market cap
+@pytest.mark.asyncio
+async def test_min_launch_age_waits_then_enters(supervisor, market, db):
+    await snipe(supervisor, early_min_age_minutes=5)
+    la = market.add_launch(new_launch())
+    announce(supervisor, la)
+    res = await observe(supervisor, market, la)  # 1 minute old: not evaluated at all yet (no RPC reads spent on it)
+    assert res["entries"] == 0 and res["rejected"] == 0
+    t = supervisor.launches.launches[la.mint]
+    assert t.last_eval_at is None and not t.done
+
+    t.seen_at -= timedelta(minutes=6)  # now 6 minutes old (inside the 5-15 minute window)
+    assert (await supervisor.scan_cycle())["entries"] == 1, t.notes
+    assert len(await positions(db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_min_market_cap_rejects_small_and_accepts_big_enough(supervisor, market, db):
+    await snipe(supervisor, early_min_market_cap_usd=100_000_000)  # far above any curve market cap
+    la = market.add_launch(new_launch())
+    announce(supervisor, la)
+    res = await observe(supervisor, market, la)
+    assert res["entries"] == 0 and res["rejected"] == 1
+
+    await snipe(supervisor, early_min_market_cap_usd=1)  # same launch now clears the floor
+    t = supervisor.launches.launches[la.mint]
+    t.last_eval_at = None
+    t.snapshot_at -= timedelta(seconds=61)
+    assert (await supervisor.scan_cycle())["entries"] == 1, t.notes
+
+
+def test_curve_market_cap_matches_price_times_supply():
+    from app.engine.launch import curve_issues
+
+    cfg = TradingConfig(early_min_market_cap_usd=1_000_000)
+    curve = BondingCurve("a", virtual_token_reserves=900_000_000_000_000, virtual_sol_reserves=60_000_000_000,
+                         real_token_reserves=INITIAL_REAL_TOKEN_RESERVES - 100_000_000_000_000, real_sol_reserves=30_000_000_000,
+                         token_total_supply=1_000_000_000_000_000, complete=False)
+    obs = LaunchObservation(mint="m", curve=curve, flow=None, holders=None, creator=None, age_minutes=6, momentum_pct=5,
+                            observed_seconds=61, sol_price_usd=150.0, errors=[])
+    issues, _ = curve_issues(obs, cfg, 10.0)
+    mcap = obs.price_usd * curve.token_total_supply / 10**6
+    assert any(f"market cap ${mcap:,.0f}" in i for i in issues)
+    assert not any("market cap" in i for i in curve_issues(obs, TradingConfig(early_min_market_cap_usd=1000), 10.0)[0])
+
+
+# ---------------------------------------------------------------- coins you pick ("scalp this coin") that are still on the curve
+async def _pinned_run(supervisor, market, sol_after: float):
+    await snipe(supervisor, early_min_age_minutes=5, early_min_market_cap_usd=100_000_000)  # would reject any unpicked launch
+    la = market.add_launch(new_launch())  # never announced by PumpPortal: found only because you picked it
+    await supervisor.pin_scalp(la.mint, 24, "PICK")
+    first = await supervisor.scan_cycle()
+    assert first["entries"] == 0
+    t = supervisor.launches.launches[la.mint]
+    assert t.pinned and t.snapshot_at is not None
+    t.snapshot_at -= timedelta(seconds=61)
+    la.sol_bought = sol_after
+    market.sync_launch(la)
+    return la, t, await supervisor.scan_cycle()
+
+
+@pytest.mark.asyncio
+async def test_picked_coin_on_the_curve_is_bought_without_age_or_market_cap_floor(supervisor, market, db):
+    la, t, res = await _pinned_run(supervisor, market, sol_after=12.0)
+    assert res["entries"] == 1, (t.notes, supervisor.pinned_status())
+    pos = (await positions(db))[0]
+    assert pos.profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value
+    assert supervisor.pinned_notes[la.mint]["state"] == "bought"
+
+
+@pytest.mark.asyncio
+async def test_picked_coin_still_faces_every_other_check_and_says_why(supervisor, market, db):
+    la, t, res = await _pinned_run(supervisor, market, sol_after=11.0)  # flat curve price: no momentum
+    assert res["entries"] == 0 and await positions(db) == []
+    note = supervisor.pinned_notes[la.mint]
+    assert note["state"] == "waiting" and "curve price" in note["text"]
+    assert not t.done  # it keeps being re-checked while the pick is active
+
+
+@pytest.mark.asyncio
+async def test_expired_or_removed_pick_stops_being_tracked(supervisor, market, db):
+    await snipe(supervisor)
+    la = market.add_launch(new_launch())
+    await supervisor.pin_scalp(la.mint, 24, "PICK")
+    await supervisor.scan_cycle()
+    assert la.mint in supervisor.launches.launches
+    await supervisor.unpin_scalp(la.mint)
+    await supervisor.scan_cycle()
+    assert la.mint not in supervisor.launches.launches
+
+
+# ---------------------------------------------------------------- manual check / buy by contract address (Telegram)
+@pytest.mark.asyncio
+async def test_manual_check_reads_a_curve_coin_and_buys_it_with_the_launch_profile(supervisor, market, db):
+    from app.engine.manual import analyze_mint, manual_buy
+
+    await snipe(supervisor, early_min_age_minutes=5, early_min_market_cap_usd=100_000_000)  # the bot itself would never take it
+    la = market.add_launch(new_launch())
+    la.sol_bought = 12.0
+    market.sync_launch(la)
+    a = await analyze_mint(supervisor, la.mint)
+    assert a.kind == "CURVE" and a.profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH
+    assert not any("market cap" in s or "too young" in s for s in a.soft)  # your own pick: no age / market-cap floor
+    res = await manual_buy(supervisor, a, 15.0)
+    assert res["ok"]
+    pos = (await positions(db))[0]
+    assert pos.profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value and pos.strategy == "SNIPE" and round(pos.cost_usd) == 15
+
+
+@pytest.mark.asyncio
+async def test_manual_buy_is_blocked_when_the_coin_cannot_be_exited(supervisor, market, db):
+    from app.engine.manual import Analysis, manual_buy
+
+    await snipe(supervisor)
+    la = market.add_launch(new_launch())
+    la.sol_bought = 12.0
+    market.sync_launch(la)
+    from app.engine.manual import analyze_mint
+
+    a = await analyze_mint(supervisor, la.mint)
+    blocked = Analysis(a.mint, a.symbol, a.kind, a.profile, a.candidate, a.security, hard=["freeze authority active or unverified"])
+    with pytest.raises(ValueError, match="مينفعش"):
+        await manual_buy(supervisor, blocked, 10.0)
+    assert await positions(db) == []

@@ -123,3 +123,75 @@ def test_token_never_leaks_into_errors():
 
 def test_parse_chat_ids():
     assert parse_chat_ids("111, -100222;abc,") == {111, -100222}
+
+
+def cb(data: str, chat: int = OWNER, message_id: int = 7) -> dict:
+    return {"update_id": 9, "callback_query": {"id": "q", "data": data, "message": {"chat": {"id": chat}, "message_id": message_id}}}
+
+
+@pytest.mark.asyncio
+async def test_set_and_buttons_change_trading_settings_within_limits(tg, supervisor):
+    bot, fake = tg
+    await bot.handle_update(msg(OWNER, "/set amount 20"))
+    assert supervisor.cfg.snipe_max_position_usd == 20
+    await bot.handle_update(cb("adj:amount:+"))
+    assert supervisor.cfg.snipe_max_position_usd == 25
+    await bot.handle_update(msg(OWNER, "/set top10 30"))
+    assert supervisor.cfg.early_max_top10_pct == 30 and supervisor.cfg.snipe_max_top10_holder_pct == 30
+    await bot.handle_update(msg(OWNER, "/set holders 150"))
+    assert supervisor.cfg.snipe_min_holders == 150 and isinstance(supervisor.cfg.snipe_min_holders, int)
+    await bot.handle_update(msg(OWNER, "/set pct 80"))  # one coin must not be able to take 80% of the account
+    assert supervisor.cfg.snipe_position_pct != 80 and "بين" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, "/set nonsense 1"))
+    assert "إعداد مش معروف" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, "/settings"))
+    assert "amount" in fake.sent[-1]["text"] and fake.sent[-1]["reply_markup"]["inline_keyboard"]
+    assert supervisor.cfg.mode.value == "PAPER"  # settings can never switch LIVE on
+
+
+@pytest.mark.asyncio
+async def test_stranger_cannot_change_settings(tg, supervisor):
+    bot, _ = tg
+    before = supervisor.cfg.snipe_max_position_usd
+    await bot.handle_update(cb("adj:amount:+", chat=STRANGER))
+    await bot.handle_update(msg(STRANGER, "/set amount 400"))
+    assert supervisor.cfg.snipe_max_position_usd == before
+
+
+def test_find_mint_in_plain_text_and_links():
+    assert TelegramBot.find_mint(f"https://pump.fun/coin/{GOOD}?x=1") == GOOD
+    assert TelegramBot.find_mint("hello world, no address here") is None
+
+
+@pytest.mark.asyncio
+async def test_sending_an_address_analyses_it_and_a_tap_buys_it(tg, supervisor, market):
+    bot, fake = tg
+    market.add(risky(GOOD, "RISKY"))
+    await bot.handle_update(msg(OWNER, GOOD))
+    last = fake.sent[-1]
+    assert "RISKY" in last["text"] and "الوضع" in last["text"]
+    buttons = [b["callback_data"] for row in last["reply_markup"]["inline_keyboard"] for b in row]
+    buy = next(b for b in buttons if b.startswith("mb:") and not b.endswith("watch"))
+    await bot.handle_update(cb(buy))
+    assert any("اتفتحت صفقة" in t for t in fake.texts(OWNER))
+    async with supervisor.svc.db.session() as s:
+        from sqlalchemy import select
+
+        from app.db.models import Position
+
+        [pos] = list((await s.execute(select(Position))).scalars())
+    assert pos.mode == "PAPER" and pos.status == "OPEN" and pos.strategy == "SNIPE" and pos.cost_usd > 0
+
+
+@pytest.mark.asyncio
+async def test_manual_buy_refuses_when_halted_or_amount_too_big_or_unknown_coin(tg, supervisor, market):
+    bot, fake = tg
+    market.add(risky(GOOD, "RISKY"))
+    await bot.handle_update(msg(OWNER, f"/buy {GOOD} 99999"))
+    assert "الكاش المتاح" in fake.sent[-1]["text"]
+    await supervisor.kill_switch("test", actor="test", emergency=False)
+    await bot.handle_update(msg(OWNER, f"/buy {GOOD} 10"))
+    assert "التداول متوقف" in fake.sent[-1]["text"]
+    await supervisor.resume(actor="test")
+    await bot.handle_update(msg(OWNER, "/check 11111111111111111111111111111111"))
+    assert "مش لاقي العملة" in fake.sent[-1]["text"]

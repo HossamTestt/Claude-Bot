@@ -353,3 +353,31 @@ export interface DemoReport {
   halt_reason?: string | null;
   position_sizing?: { max_position_pct: number; max_position_usd: number; max_open_positions: number; max_portfolio_exposure_pct: number };
 }
+
+export interface FundTransferRow {
+  id: number;
+  kind: "DEPOSIT" | "WITHDRAWAL" | string;
+  status: string;
+  amount_sol: number;
+  fee_sol: number;
+  counterparty: string | null;
+  signature: string | null;
+  error: string | null;
+  at: string | null;
+}
+
+/** GET /api/v1/funds: the bot wallet (real money). */
+export interface FundsOverview {
+  network: string;
+  asset: string;
+  wallet_configured: boolean;
+  address: string | null;
+  withdraw_address: string | null;
+  withdraw_enabled: boolean;
+  balance_sol: number | null;
+  withdrawable_sol: number | null;
+  reserve_sol: number | null;
+  open_live_positions: number | null;
+  error: string | null;
+  recent: FundTransferRow[];
+}

@@ -5,6 +5,7 @@ import { AgentGrid } from "@/components/AgentGrid";
 import { Demo } from "@/components/Demo";
 import { Hero, PinnedPanel, PositionsPanel, ReviewPanel } from "@/components/Overview";
 import { AnalystPanel, FilterPanel, IntegrationsPanel, LoggerPanel, MarketFlow, PerformancePanel, ProposalsPanel, RiskPanel, ScoutPanel } from "@/components/Panels";
+import { RealAccount } from "@/components/RealAccount";
 import { Settings } from "@/components/Settings";
 import { TokenDetailModal, type SelectedToken } from "@/components/TokenDetailModal";
 import { TopBar } from "@/components/TopBar";
@@ -45,6 +46,7 @@ export default function Home() {
       {tab === "Overview" && (
         <>
           <Hero d={data} />
+          <RealAccount status={data?.status} />
           <ProposalsPanel rows={data?.proposals} mode={data?.status.mode} onChanged={changed} />
           <div className="grid gap-6 xl:grid-cols-12">
             <div className="flex min-w-0 flex-col gap-6 xl:col-span-8">

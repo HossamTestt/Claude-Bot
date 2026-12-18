@@ -90,3 +90,17 @@ async def test_demo_api(client):  # noqa: F811
     assert r.status_code == 422
     r = await client.post("/api/v1/demo/stop", headers=H)
     assert r.status_code == 200 and r.json()["demo"]["phase"] == "FINISHED"
+
+
+@pytest.mark.asyncio
+async def test_demo_runs_on_the_saved_settings_and_does_not_reset_them(supervisor, market, db):
+    await supervisor.svc.config.update_trading(
+        {"mode": "APPROVAL", "strategy": "SNIPE", "early_min_market_cap_usd": 15_000, "early_min_age_minutes": 5, "snipe_min_holders": 100,
+         "autonomous": True}, "test")
+    before = supervisor.cfg.model_dump(mode="json")
+    await supervisor.start_demo(300, 4)
+    after = supervisor.cfg.model_dump(mode="json")
+    changed = {k for k in before if before[k] != after[k]}
+    assert changed <= {"mode", "paper_starting_balance_usd"}, changed  # nothing else is touched
+    assert after["mode"] == "PAPER" and after["strategy"] == "SNIPE" and after["autonomous"] is True
+    assert (after["early_min_market_cap_usd"], after["early_min_age_minutes"], after["snipe_min_holders"]) == (15_000, 5, 100)

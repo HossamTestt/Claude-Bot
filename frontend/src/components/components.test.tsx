@@ -4,6 +4,7 @@ import Home from "@/app/page";
 import { dashboard } from "@/test/fixtures";
 import { AgentGrid } from "./AgentGrid";
 import { EquityCurve } from "./EquityCurve";
+import { RealAccount } from "./RealAccount";
 import { AnalystPanel, FilterPanel, MarketFlow, RiskPanel } from "./Panels";
 import { TopBar } from "./TopBar";
 
@@ -130,5 +131,52 @@ describe("Overview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Scalp it" }));
     expect(screen.getByText(/doesn't look like a Solana coin address/)).toBeInTheDocument();
     expect(f).not.toHaveBeenCalled();
+  });
+});
+
+const funds = (over: Record<string, unknown> = {}) => ({
+  network: "Solana mainnet-beta", asset: "SOL", wallet_configured: true, address: "4c9Ma5qakn3GFvosi1wCoJat3ZMEWsCEZDYXBKL8Sa8m",
+  withdraw_address: "Zg244sX6wpfD4oYktir4oaFbaY16V3kg2A69Guue2kX", withdraw_enabled: true, balance_sol: 0.0212, withdrawable_sol: 0.0212,
+  reserve_sol: 0, open_live_positions: 0, error: null,
+  recent: [
+    { id: 2, kind: "DEPOSIT", status: "CONFIRMED", amount_sol: 0.02, fee_sol: 0, counterparty: "x", signature: "s2", error: null, at: new Date().toISOString() },
+    { id: 1, kind: "WITHDRAWAL", status: "CONFIRMED", amount_sol: 0.01, fee_sol: 0.000005, counterparty: "y", signature: "s1", error: null, at: new Date().toISOString() },
+  ], ...over,
+});
+
+describe("RealAccount", () => {
+  it("shows the real wallet balance in SOL and USD, the deposit address and recent transfers, with no withdraw button", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(funds()), { status: 200 }));
+    render(<RealAccount status={dashboard().status} />);
+    await waitFor(() => expect(screen.getByLabelText("Wallet balance")).toHaveTextContent("0.0212 SOL"));
+    expect(screen.getByText(/≈ \$3\.18/)).toBeInTheDocument(); // 0.0212 SOL x $150
+    expect(screen.getByText("4c9Ma5qakn3GFvosi1wCoJat3ZMEWsCEZDYXBKL8Sa8m")).toBeInTheDocument();
+    expect(screen.getByText("Deposit")).toBeInTheDocument();
+    expect(screen.getByText("Withdrawal")).toBeInTheDocument();
+    expect(screen.getByText(/Zg24…e2kX/)).toBeInTheDocument(); // destination shown shortened
+    expect(screen.queryByRole("button", { name: /withdraw/i })).not.toBeInTheDocument();
+    expect(screen.getByText("Live trading is off")).toBeInTheDocument();
+  });
+
+  it("explains how to set up a wallet when none is configured and survives an outage", async () => {
+    const f = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(funds({ wallet_configured: false, address: null })), { status: 200 }));
+    const { unmount } = render(<RealAccount status={undefined} />);
+    await waitFor(() => expect(screen.getByText(/No wallet is set up yet/)).toBeInTheDocument());
+    unmount();
+    f.mockImplementation(async () => new Response(JSON.stringify({ detail: "funds module unavailable" }), { status: 503 }));
+    render(<RealAccount status={undefined} />);
+    await waitFor(() => expect(screen.getByText(/Wallet balance unavailable \(funds module unavailable\)/)).toBeInTheDocument());
+  });
+});
+
+describe("account label", () => {
+  it("says whether the big number is a demo, paper or real money", async () => {
+    const { accountLabel } = await import("./Overview");
+    const d = dashboard();
+    expect(accountLabel(d)).toBe("Paper account value (virtual money)");
+    d.status.demo = { phase: "RUNNING", starting_balance_usd: 300, hours: 6, started_at: "", ends_at: "", ended_at: null, end_reason: null, final_equity_usd: null };
+    expect(accountLabel(d)).toMatch(/^Demo account \(virtual money, started with \$300/);
+    d.portfolio = { ...d.portfolio, mode: "LIVE" };
+    expect(accountLabel(d)).toBe("Wallet value (real money)");
   });
 });

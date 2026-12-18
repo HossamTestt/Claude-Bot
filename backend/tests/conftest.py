@@ -326,6 +326,10 @@ async def services(settings: Settings, db: Database, market: FakeMarket):
     from app.services import build_services
 
     svc = build_services(settings, db=db, transport=httpx.MockTransport(market.handler))
+    from app.schemas.config import PAPER_TEST_PRESET_2_ID, PAPER_TEST_PRESET_3_ID
+
+    svc.config.runtime["preset2_applied"] = PAPER_TEST_PRESET_2_ID  # tests pin their own values; preset 2 has its own test
+    svc.config.runtime["preset3_applied"] = PAPER_TEST_PRESET_3_ID
     for c in svc.http_clients:
         c.backoff_base = 0.001  # fast retries in tests
         c.limiter = RateLimiter(rate=10_000, burst=10_000)  # no real endpoint to protect in tests

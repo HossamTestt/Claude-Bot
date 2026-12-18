@@ -57,6 +57,8 @@ const SECTIONS: { title: string; fields: FieldDef[] }[] = [
   { title: "Pump.fun early launch (on-chain)", fields: [
     { key: "early_observation_seconds", label: "Watch before buying (s)" },
     { key: "early_max_age_minutes", label: "Max launch age (min)" },
+    { key: "early_min_age_minutes", label: "Min launch age (min, 0 = off)", step: 1 },
+    { key: "early_min_market_cap_usd", label: "Min market cap $ (0 = off)", step: 1000 },
     { key: "early_min_progress_pct", label: "Min curve progress %", step: 1 },
     { key: "early_max_progress_pct", label: "Max curve progress %", step: 1 },
     { key: "early_min_real_sol", label: "Min real SOL in curve", step: 0.5 },

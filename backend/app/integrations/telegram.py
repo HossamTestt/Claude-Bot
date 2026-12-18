@@ -46,6 +46,10 @@ COMMANDS = [
     ("scan_on", "تشغيل البحث عن عملات"),
     ("log", "آخر قرارات البوت"),
     ("close", "اقفل صفقة: /close 12"),
+    ("check", "حلّل عقد عملة: /check العنوان (أو ابعت العنوان بس)"),
+    ("buy", "اشتري عملة: /buy العنوان 20 (المبلغ بالدولار)"),
+    ("settings", "إعدادات التداول (زراير + / )"),
+    ("set", "غيّر إعداد: /set amount 20"),
     ("scalp", "اسكالب عملة بعينها: /scalp العنوان"),
     ("unscalp", "شيل عملة من الاسكالب: /unscalp العنوان"),
     ("scalps", "العملات اللي اخترتها للاسكالب"),
@@ -57,6 +61,29 @@ COMMANDS = [
     ("resume", "استئناف التداول بعد الإيقاف"),
     ("help", "شرح الأوامر"),
 ]
+
+
+# alias -> (fields, Arabic label, step, min, max, is_int, unit). The first field is the one shown. Hard limits here protect against a
+# typo or a stray tap (for example 90% of the balance in one coin); TradingConfig validates everything again.
+SETTINGS: dict[str, tuple[tuple[str, ...], str, float, float, float, bool, str]] = {
+    "amount": (("snipe_max_position_usd",), "أقصى مبلغ للصفقة", 5, 1, 500, False, "$"),
+    "pct": (("snipe_position_pct",), "نسبة الصفقة من الرصيد", 1, 0.5, 25, False, "%"),
+    "open": (("snipe_max_open_positions",), "أقصى صفقات مفتوحة", 1, 1, 10, True, ""),
+    "exposure": (("snipe_max_exposure_pct",), "أقصى مبلغ في صفقات مفتوحة", 5, 5, 100, False, "%"),
+    "tp": (("snipe_take_profit_pct",), "جني الربح", 5, 5, 200, False, "%"),
+    "sl": (("snipe_stop_loss_pct",), "وقف الخسارة", 2, 2, 50, False, "%"),
+    "hold": (("snipe_max_hold_minutes",), "أقصى مدة احتفاظ", 5, 5, 240, False, " د"),
+    "mcap": (("early_min_market_cap_usd",), "أقل ماركت كاب (curve)", 1000, 0, 1_000_000, False, "$"),
+    "age": (("early_min_age_minutes",), "أقل عمر للعملة (curve)", 1, 0, 60, False, " د"),
+    "buyers": (("early_min_unique_buyers",), "أقل مشترين مختلفين (curve)", 2, 0, 200, True, ""),
+    "holders": (("snipe_min_holders",), "أقل holders (DEX)", 10, 0, 2000, True, ""),
+    "top10": (("early_max_top10_pct", "snipe_max_top10_holder_pct"), "أقصى نسبة لأكبر 10 holders", 5, 10, 90, False, "%"),
+}
+
+
+def _num(v: float, unit: str) -> str:
+    s = f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"
+    return f"${s}" if unit == "$" else f"{s}{unit}"
 
 
 def _e(v: Any) -> str:
@@ -111,6 +138,7 @@ class TelegramBot:
         self.offset = 0
         self._tasks: list[asyncio.Task] = []
         self.bot_username: str | None = None
+        self.analyses: dict[str, Any] = {}  # short mint key -> manual.Analysis (for the buy buttons)
 
     # ------------------------------------------------------------------ plumbing
     def _clean(self, msg: str) -> str:
@@ -124,6 +152,16 @@ class TelegramBot:
         if self.health is not None:
             self.health.ok(0)
         return body.get("result")
+
+    async def edit(self, chat_id: int, message_id: int, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
+        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text[:4000], "parse_mode": "HTML"}
+        if keyboard:
+            payload["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in keyboard]}
+        try:
+            await self.call("editMessageText", payload)
+        except RuntimeError as e:  # "message is not modified" etc.: not an error worth showing
+            if "not modified" not in str(e):
+                await self.send(chat_id, text, keyboard)
 
     async def send(self, chat_id: int, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": True}
@@ -212,6 +250,7 @@ class TelegramBot:
             [("🎯 Snipe ✅" if snipe else "🎯 Snipe", "snipe"), ("🛡 Standard ✅" if not snipe else "🛡 Standard", "standard")],
             [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
             [("💰 الرصيد", "balance"), ("📥 إيداع", "deposit")],
+            [("⚙️ الإعدادات", "settings"), ("🎯 عملاتي", "scalps")],
             [("🛑 إيقاف طوارئ", "kill")],
         ]
 
@@ -225,6 +264,9 @@ class TelegramBot:
                 return
             data = str(cq.get("data") or "")
             cmd, *args = data.split(":")
+            if cmd == "adj":
+                await self.guarded(chat_id, self.cmd_adjust(chat_id, args, int((cq.get("message") or {}).get("message_id") or 0)))
+                return
             await self.dispatch(chat_id, cmd, args)
             return
         msg = u.get("message") or {}
@@ -237,7 +279,8 @@ class TelegramBot:
                                      "ضيفه في <code>TELEGRAM_ALLOWED_CHAT_IDS</code> في ملف <code>backend/.env</code> وأعد تشغيل البوت.")
             return
         if not text.startswith("/"):
-            await self.dispatch(chat_id, "menu", [])
+            mint = self.find_mint(text)
+            await self.dispatch(chat_id, "check" if mint else "menu", [mint] if mint else [])
             return
         parts = text.split()
         cmd = parts[0][1:].split("@")[0].lower()
@@ -250,6 +293,8 @@ class TelegramBot:
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume,
+            "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
+            "noop": self.cmd_noop,
             "deposit": self.cmd_deposit, "balance": self.cmd_balance, "withdraw": self.cmd_withdraw,
             "withdraw_confirm": self.cmd_withdraw_confirm, "withdraw_cancel": self.cmd_withdraw_cancel,
         }
@@ -257,13 +302,31 @@ class TelegramBot:
         if h is None:
             await self.send(chat_id, "أمر مش معروف. اكتب /help", self.menu_keyboard())
             return
+        await self.guarded(chat_id, h(chat_id, args), cmd)
+
+    async def guarded(self, chat_id: int, coro: Any, name: str = "command") -> None:
         try:
-            await h(chat_id, args)
+            await coro
         except ValueError as e:
             await self.send(chat_id, f"⚠️ {_e(e)}")
         except Exception as e:
-            log.exception("telegram command %s failed", cmd)
+            log.exception("telegram %s failed", name)
             await self.send(chat_id, f"⚠️ حصل خطأ: {_e(type(e).__name__)}")
+
+    @staticmethod
+    def find_mint(text: str) -> str | None:
+        """A Solana address (or a link containing one) in a plain message."""
+        import re
+
+        from solders.pubkey import Pubkey
+
+        for m in re.findall(r"[1-9A-HJ-NP-Za-km-z]{32,44}", text):
+            try:
+                Pubkey.from_string(m)
+            except ValueError:
+                continue
+            return m
+        return None
 
     # ------------------------------------------------------------------ commands
     async def cmd_menu(self, chat_id: int, _: list[str]) -> None:
@@ -460,6 +523,133 @@ class TelegramBot:
     async def cmd_resume(self, chat_id: int, _: list[str]) -> None:
         await self.sup.resume(actor="TELEGRAM")
         await self.send(chat_id, "✅ التداول رجع يشتغل.", self.menu_keyboard())
+
+    # ------------------------------------------------------------------ check / buy a coin by contract address
+    async def _analysis(self, chat_id: int, mint: str):  # noqa: ANN202
+        from app.engine.manual import analyze_mint
+
+        await self.send(chat_id, "🔎 بحلل العملة… (ثواني)")
+        a = await analyze_mint(self.sup, mint)
+        self.analyses[mint[:12]] = a
+        while len(self.analyses) > 30:
+            self.analyses.pop(next(iter(self.analyses)))
+        return a
+
+    async def cmd_check(self, chat_id: int, args: list[str]) -> None:
+        from app.engine.manual import default_size_usd, describe
+
+        if not args:
+            raise ValueError("الصيغة: /check عنوان_العملة (أو ابعت العنوان في رسالة عادية)")
+        a = await self._analysis(chat_id, args[0])
+        size = await default_size_usd(self.sup, a.profile)
+        kb: list[list[tuple[str, str]]] = []
+        if a.can_buy:
+            amounts = sorted({round(size, 2), 10.0, 25.0, 50.0})[:4]
+            live = (self.sup.execution_broker() or self.sup.svc.paper_broker).mode == "LIVE"
+            kb.append([((f"💸 اشتري ${x:g}" if live else f"🟢 اشتري ${x:g}"), f"mb:{a.mint[:12]}:{x:g}") for x in amounts])
+            kb.append([("🎯 راقبها واشتري لما الإشارة تيجي", f"mb:{a.mint[:12]}:watch")])
+        kb.append([("❌ تجاهل", "menu")])
+        mode = (self.sup.execution_broker() or self.sup.svc.paper_broker).mode
+        await self.send(chat_id, describe(a, size) + f"\nالوضع: <b>{_e(mode)}</b>" + ("  ⚠️ فلوس حقيقية" if mode == "LIVE" else "  (فلوس تجريبية)"), kb)
+
+    async def _do_buy(self, chat_id: int, a: Any, usd: float) -> None:
+        from app.engine.manual import manual_buy
+
+        res = await manual_buy(self.sup, a, usd, by="TELEGRAM")
+        if res["ok"]:
+            await self.send(chat_id, f"✅ اتفتحت صفقة على <b>{_e(a.symbol or a.mint[:6])}</b> بـ ${usd:,.2f} ({_e(res['mode'])}).\n"
+                                     "البوت هيراقبها ويقفلها عند الربح أو وقف الخسارة. /positions", self.menu_keyboard())
+        else:
+            await self.send(chat_id, "⚠️ الشراء ماتمش (السعر اتحرك أو السوق مش قادر ينفذ). شوف /log وجرب تاني.", self.menu_keyboard())
+
+    async def cmd_buy(self, chat_id: int, args: list[str]) -> None:
+        if not args:
+            raise ValueError("الصيغة: /buy عنوان_العملة المبلغ_بالدولار  (مثال: /buy <العنوان> 20)")
+        if len(args) < 2:
+            await self.cmd_check(chat_id, args[:1])
+            return
+        try:
+            usd = float(args[1])
+        except ValueError:
+            raise ValueError("المبلغ لازم يكون رقم، مثال: /buy العنوان 20") from None
+        await self._do_buy(chat_id, await self._analysis(chat_id, args[0]), usd)
+
+    async def cmd_buy_button(self, chat_id: int, args: list[str]) -> None:
+        if len(args) < 2:
+            return
+        a = self.analyses.get(args[0])
+        if a is None:
+            raise ValueError("التحليل اتمسح. ابعت عنوان العملة تاني.")
+        if args[1] == "watch":
+            if str(self.sup.cfg.strategy) != "SNIPE":
+                raise ValueError("غيّر الاستراتيجية لـ SNIPE الأول (/snipe).")
+            await self.sup.pin_scalp(a.mint, 24.0, a.symbol)
+            await self.send(chat_id, f"🎯 هراقب {_e(a.symbol or a.mint[:6])} 24 ساعة وأشتري لما الإشارة تيجي. /scalps", self.menu_keyboard())
+            return
+        await self._do_buy(chat_id, a, float(args[1]))
+
+    # ------------------------------------------------------------------ trading settings
+    def _setting_value(self, alias: str) -> float:
+        return float(getattr(self.sup.cfg, SETTINGS[alias][0][0]))
+
+    def settings_text(self) -> str:
+        c = self.sup.cfg
+        lines = [f"⚙️ <b>إعدادات التداول</b> · {_e(c.mode.value)} · {_e(str(c.strategy))}",
+                 "اضغط ➖ / ➕ أو اكتب: <code>/set amount 20</code>", ""]
+        for alias, (fields, label, *_rest, unit) in SETTINGS.items():
+            lines.append(f"• {label}: <b>{_num(self._setting_value(alias), unit)}</b>  <code>{alias}</code>")
+        lines.append("\nبتتطبق على الصفقات الجديدة. الصفقات المفتوحة بتكمّل بقواعدها. LIVE ماينفعش يتفعّل من هنا.")
+        return "\n".join(lines)
+
+    def settings_keyboard(self) -> list[list[tuple[str, str]]]:
+        rows = []
+        for alias, (_f, label, _s, _lo, _hi, _i, unit) in SETTINGS.items():
+            rows.append([("➖", f"adj:{alias}:-"), (f"{label.split(' (')[0]}: {_num(self._setting_value(alias), unit)}", "noop"), ("➕", f"adj:{alias}:+")])
+        rows.append([("🏠 القائمة", "menu")])
+        return rows
+
+    async def cmd_noop(self, chat_id: int, _: list[str]) -> None:
+        return
+
+    async def cmd_settings(self, chat_id: int, _: list[str]) -> None:
+        await self.send(chat_id, self.settings_text(), self.settings_keyboard())
+
+    async def _apply_setting(self, alias: str, value: float) -> float:
+        if alias not in SETTINGS:
+            raise ValueError("إعداد مش معروف. الموجود: " + ", ".join(SETTINGS))
+        fields, label, _step, lo, hi, is_int, _unit = SETTINGS[alias]
+        if not lo <= value <= hi:
+            raise ValueError(f"{label}: القيمة لازم تكون بين {lo:g} و {hi:g}")
+        v: float | int = int(round(value)) if is_int else value
+        try:
+            await self.sup.svc.config.update_trading({f: v for f in fields}, "TELEGRAM")
+        except ValueError as e:  # pydantic ValidationError is a ValueError
+            first = str(e).splitlines()[1:3]
+            raise ValueError(f"القيمة اترفضت ({' '.join(first).strip()[:140]})") from None
+        await self.sup.svc.logger.log("WARNING", "SUPERVISOR", "config_updated", f"Setting {alias}={v} from Telegram")
+        return float(v)
+
+    async def cmd_set(self, chat_id: int, args: list[str]) -> None:
+        if len(args) < 2:
+            raise ValueError("الصيغة: /set الإعداد القيمة  (مثال: /set amount 20). الإعدادات: " + ", ".join(SETTINGS))
+        try:
+            value = float(args[1].replace("%", "").replace("$", ""))
+        except ValueError:
+            raise ValueError("القيمة لازم تكون رقم.") from None
+        await self._apply_setting(args[0].lower(), value)
+        await self.send(chat_id, self.settings_text(), self.settings_keyboard())
+
+    async def cmd_adjust(self, chat_id: int, args: list[str], message_id: int) -> None:
+        if len(args) < 2 or args[0] not in SETTINGS:
+            return
+        step = SETTINGS[args[0]][2]
+        lo, hi = SETTINGS[args[0]][3], SETTINGS[args[0]][4]
+        new = min(hi, max(lo, self._setting_value(args[0]) + (step if args[1] == "+" else -step)))
+        await self._apply_setting(args[0], new)
+        if message_id:
+            await self.edit(chat_id, message_id, self.settings_text(), self.settings_keyboard())
+        else:
+            await self.cmd_settings(chat_id, [])
 
     # ------------------------------------------------------------------ funds (deposit / withdraw)
     def _funds(self):  # noqa: ANN202
