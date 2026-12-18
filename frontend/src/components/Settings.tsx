@@ -228,20 +228,20 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
 
   const st = d?.status;
   const mode = (cfg?.mode as string) ?? st?.mode;
-  const input = "num w-full rounded border border-line bg-ink-850 px-2 py-1 text-[11px] text-slate-100 focus:border-neon focus:outline-none";
+  const input = "num w-full rounded border border-line bg-ink-850 px-2 py-1 text-[13px] text-bone focus:border-neon focus:outline-none";
   const modeBtn = (m: string, cls: string) =>
-    `rounded-md border px-3 py-1.5 text-[11px] font-bold tracking-wider ${mode === m ? cls : "border-line text-slate-400 hover:text-slate-200"}`;
+    `rounded-md border px-3 py-1.5 text-[13px] font-bold ${mode === m ? cls : "border-line text-muted hover:text-bone"}`;
 
   return (
     <Panel title="Settings" accent="ai">
-      {!cfg ? <div className="text-xs text-slate-500">{msg?.text ?? "Loading configuration…"}</div> : (
+      {!cfg ? <div className="text-[13px] text-faint">{msg?.text ?? "Loading configuration…"}</div> : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] tracking-wider text-slate-500 uppercase">Trading mode</span>
-            <button disabled={busy} className={modeBtn("PAPER", "border-cyan-400/60 bg-cyan-400/10 text-cyan-200")} onClick={() => action("control/mode", { mode: "PAPER" }, "Mode: PAPER")}>PAPER</button>
-            <button disabled={busy} className={modeBtn("APPROVAL", "border-amber-400/60 bg-amber-400/10 text-amber-200")} onClick={() => action("control/mode", { mode: "APPROVAL" }, "Mode: APPROVAL")}>APPROVAL</button>
-            <span className={modeBtn("LIVE", "border-red-500/70 bg-red-500/15 text-red-200")}>LIVE {st?.live_authorized ? "· AUTHORIZED" : "· LOCKED"}</span>
-            <label className="ml-auto flex items-center gap-2 text-[11px] text-slate-300">
+            <span className="text-[12px] text-faint">Trading mode</span>
+            <button disabled={busy} className={modeBtn("PAPER", "border-cyan-400/60 bg-cyan-400/10 text-cyanx")} onClick={() => action("control/mode", { mode: "PAPER" }, "Mode: PAPER")}>PAPER</button>
+            <button disabled={busy} className={modeBtn("APPROVAL", "border-amber-400/60 bg-amber-400/10 text-caution")} onClick={() => action("control/mode", { mode: "APPROVAL" }, "Mode: APPROVAL")}>APPROVAL</button>
+            <span className={modeBtn("LIVE", "border-red-500/70 bg-red-500/15 text-down")}>LIVE {st?.live_authorized ? "· AUTHORIZED" : "· LOCKED"}</span>
+            <label className="ml-auto flex items-center gap-2 text-[13px] text-muted">
               <input type="checkbox" checked={Boolean(cfg.pump_graduated_only)} onChange={async () => {
                 setBusy(true);
                 try {
@@ -252,7 +252,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
                 } catch (e) { setMsg({ ok: false, text: `Error: ${(e as Error).message}` }); } finally { setBusy(false); }
               }} disabled={busy} /> Pump.fun movers only
             </label>
-            <label className="flex items-center gap-2 text-[11px] text-slate-300">
+            <label className="flex items-center gap-2 text-[13px] text-muted">
               <input type="checkbox" checked={Boolean(cfg.scalp_enabled)} onChange={async () => {
                 setBusy(true);
                 try {
@@ -263,18 +263,18 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
                 } catch (e) { setMsg({ ok: false, text: `Error: ${(e as Error).message}` }); } finally { setBusy(false); }
               }} disabled={busy} /> Scalping mode
             </label>
-            <label className="flex items-center gap-2 text-[11px] text-slate-300">
+            <label className="flex items-center gap-2 text-[13px] text-muted">
               <input type="checkbox" checked={Boolean(cfg.autonomous)} onChange={toggleAutonomous} disabled={busy} /> Autonomous execution
             </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] tracking-wider text-slate-500 uppercase">Strategy</span>
+            <span className="text-[12px] text-faint">Strategy</span>
             {(["STANDARD", "SNIPE"] as const).map((sname) => (
               <button key={sname} disabled={busy}
-                className={`rounded-md border px-3 py-1.5 text-[11px] font-bold tracking-wider ${cfg.strategy === sname
-                  ? sname === "SNIPE" ? "border-fuchsia-400/60 bg-fuchsia-500/10 text-fuchsia-200" : "border-cyan-400/60 bg-cyan-400/10 text-cyan-200"
-                  : "border-line text-slate-400 hover:text-slate-200"}`}
+                className={`rounded-md border px-3 py-1.5 text-[13px] font-bold ${cfg.strategy === sname
+                  ? sname === "SNIPE" ? "border-fuchsia-400/60 bg-fuchsia-500/10 text-ai" : "border-cyan-400/60 bg-cyan-400/10 text-cyanx"
+                  : "border-line text-muted hover:text-bone"}`}
                 onClick={async () => {
                   setBusy(true);
                   try {
@@ -287,7 +287,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
                 {sname === "SNIPE" ? "SNIPE · snatch & run" : "STANDARD"}
               </button>
             ))}
-            <span className="text-[10px] text-slate-500">
+            <span className="text-[12px] text-faint">
               {cfg.strategy === "SNIPE"
                 ? "Three independent profiles, each with its own filters: Pump.fun launches (on-chain, watched before buying), graduated PumpSwap pools, and pullback scalps on established DEX pairs. Real tokens only; quick exits; disciplined re-entry."
                 : "Full security filter + score threshold before any entry."}
@@ -295,12 +295,12 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
           </div>
 
           {cfg.strategy === "SNIPE" && (
-            <div className="flex flex-wrap items-center gap-3 text-[11px]">
-              <span className="text-[10px] tracking-wider text-slate-500 uppercase">Profiles</span>
+            <div className="flex flex-wrap items-center gap-3 text-[13px]">
+              <span className="text-[12px] text-faint">Profiles</span>
               {PROFILES.map(([pk, plabel]) => {
                 const on = ((cfg.snipe_profiles as string[] | undefined) ?? []).includes(pk);
                 return (
-                  <label key={pk} className="flex items-center gap-1.5 text-slate-300">
+                  <label key={pk} className="flex items-center gap-1.5 text-muted">
                     <input type="checkbox" checked={on} disabled={busy} onChange={async () => {
                       const cur = (cfg.snipe_profiles as string[] | undefined) ?? [];
                       const next = on ? cur.filter((x) => x !== pk) : [...cur, pk];
@@ -318,23 +318,23 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             </div>
           )}
 
-          <details className="rounded border border-red-500/30 bg-red-500/5 p-2 text-[11px]">
-            <summary className="cursor-pointer font-semibold text-red-200">Live trading authorization</summary>
-            <div className="mt-2 space-y-2 text-slate-300">
+          <details className="rounded border border-red-500/30 bg-red-500/5 p-2 text-[13px]">
+            <summary className="cursor-pointer font-semibold text-down">Live trading authorization</summary>
+            <div className="mt-2 space-y-2 text-muted">
               {!st?.live_trading_enabled_env ? (
                 <p>Live trading is <b>disabled on the server</b> (LIVE_TRADING_ENABLED=false). See CONFIGURATION.md → “Enabling live trading safely”. It cannot be enabled from this page.</p>
               ) : st.live_authorized ? (
                 <div className="flex items-center gap-2">
                   <span>Authorized for wallet <span className="num">{st.live_wallet}</span>.</span>
-                  <button disabled={busy} className="rounded border border-line px-2 py-1 text-[11px] hover:border-amber-400/60" onClick={() => action("control/live/revoke", undefined, "Live trading revoked")}>Revoke</button>
+                  <button disabled={busy} className="rounded border border-line px-2 py-1 text-[13px] hover:border-amber-400/60" onClick={() => action("control/live/revoke", undefined, "Live trading revoked")}>Revoke</button>
                 </div>
               ) : (
                 <>
                   <p>Real funds will be traded autonomously by the dedicated wallet configured on the server. Preflight checks run before authorization. Type the phrase exactly:</p>
-                  <p className="num text-red-200">{PHRASE}</p>
+                  <p className="num text-down">{PHRASE}</p>
                   <div className="flex gap-2">
                     <input aria-label="Live authorization phrase" className={input} value={phrase} onChange={(e) => setPhrase(e.target.value)} />
-                    <button disabled={busy || phrase !== PHRASE} className="rounded border border-red-500/60 bg-red-500/10 px-3 text-[11px] font-bold text-red-200 disabled:opacity-40"
+                    <button disabled={busy || phrase !== PHRASE} className="rounded border border-red-500/60 bg-red-500/10 px-3 text-[13px] font-bold text-down disabled:opacity-40"
                       onClick={() => action("control/live/authorize", { confirmation: phrase }, "LIVE trading authorized")}>Authorize</button>
                   </div>
                 </>
@@ -345,12 +345,12 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {SECTIONS.map((s) => (
               <fieldset key={s.title} className="space-y-1.5">
-                <legend className="mb-1 text-[10px] tracking-wider text-slate-500 uppercase">{s.title}</legend>
+                <legend className="mb-1 text-[12px] text-faint">{s.title}</legend>
                 {s.fields.map((f) => {
                   const k = `${f.group ?? ""}.${f.key}`;
                   return (
-                    <label key={k} className="grid grid-cols-[1fr_110px] items-center gap-2 text-[11px] text-slate-300">
-                      <span>{f.label}{f.hint && <span className="text-slate-600"> ({f.hint})</span>}</span>
+                    <label key={k} className="grid grid-cols-[1fr_110px] items-center gap-2 text-[13px] text-muted">
+                      <span>{f.label}{f.hint && <span className="text-faint"> ({f.hint})</span>}</span>
                       <input className={`${input} ${k in draft ? "border-neon" : ""}`} type="number" step={f.step ?? 1} value={val(f)} onChange={(e) => setDraft((x) => ({ ...x, [k]: e.target.value }))} />
                     </label>
                   );
@@ -359,12 +359,12 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             ))}
           </div>
           <div className="flex items-center gap-3">
-            <button disabled={busy || Object.keys(draft).length === 0} onClick={save} className="rounded-md border border-neon/70 bg-neon/15 px-4 py-1.5 text-[11px] font-bold tracking-wider text-sky-100 disabled:opacity-40">SAVE CHANGES</button>
-            <button disabled={busy || Object.keys(draft).length === 0} onClick={() => setDraft({})} className="text-[11px] text-slate-400 disabled:opacity-40">Discard</button>
-            <button disabled={busy} onClick={() => action("control/scan-now", undefined, "Scan complete")} className="ml-auto rounded-md border border-cyan-400/50 px-3 py-1.5 text-[11px] text-cyan-200 disabled:opacity-40">Run scan now</button>
+            <button disabled={busy || Object.keys(draft).length === 0} onClick={save} className="rounded-md border border-neon/70 bg-neon/15 px-4 py-1.5 text-[13px] font-bold text-cyanx disabled:opacity-40">SAVE CHANGES</button>
+            <button disabled={busy || Object.keys(draft).length === 0} onClick={() => setDraft({})} className="text-[13px] text-muted disabled:opacity-40">Discard</button>
+            <button disabled={busy} onClick={() => action("control/scan-now", undefined, "Scan complete")} className="ml-auto rounded-md border border-cyan-400/50 px-3 py-1.5 text-[13px] text-cyanx disabled:opacity-40">Run scan now</button>
           </div>
-          {msg && <div className={`text-[11px] ${msg.ok ? "text-emerald-300" : "text-red-300"}`} role="status">{msg.text}</div>}
-          <p className="text-[10px] text-slate-500">Defaults are initial configurable values, not validated or optimal trading settings. API keys and wallet secrets are configured only in the server environment.</p>
+          {msg && <div className={`text-[13px] ${msg.ok ? "text-up" : "text-down"}`} role="status">{msg.text}</div>}
+          <p className="text-[12px] text-faint">Defaults are initial configurable values, not validated or optimal trading settings. API keys and wallet secrets are configured only in the server environment.</p>
         </div>
       )}
     </Panel>

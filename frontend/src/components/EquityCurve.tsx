@@ -4,7 +4,7 @@ import { usd } from "@/lib/format";
 export function EquityCurve({ points, height = 110 }: { points: { t: string | null; equity: number }[]; height?: number }) {
   if (points.length < 2) {
     return (
-      <div className="flex h-[110px] items-center justify-center rounded border border-dashed border-line text-[11px] text-slate-500">
+      <div className="flex h-[110px] items-center justify-center rounded border border-dashed border-line text-[13px] text-faint">
         Equity curve appears after ≥2 portfolio snapshots (taken every 30s while the bot runs).
       </div>
     );
@@ -31,7 +31,7 @@ export function EquityCurve({ points, height = 110 }: { points: { t: string | nu
         <path d={`${d} L${w},${height} L0,${height} Z`} fill="url(#eqfill)" />
         <path d={d} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
       </svg>
-      <figcaption className="num pointer-events-none absolute top-1 right-2 text-right text-[10px] text-slate-400">
+      <figcaption className="num pointer-events-none absolute top-1 right-2 text-right text-[12px] text-muted">
         <div>hi {usd(max)}</div>
         <div>lo {usd(min)}</div>
       </figcaption>

@@ -14,6 +14,8 @@ const ALLOWED: RegExp[] = [
   /^positions\/\d+\/close$/,
   /^demo$/,
   /^demo\/(start|stop)$/,
+  /^scalp-targets$/,
+  /^scalp-targets\/[1-9A-HJ-NP-Za-km-z]{32,44}\/remove$/,
 ];
 
 export function isAllowedPath(path: string): boolean {

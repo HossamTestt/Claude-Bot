@@ -72,17 +72,17 @@ describe("TopBar", () => {
     d.status.halted = true;
     d.status.halt_reason = "Daily drawdown 5.2% ≥ limit 5.0%";
     render(<TopBar data={d} connection="disconnected" lastOk={null} onChanged={() => {}} />);
-    expect(screen.getByText("DISCONNECTED")).toBeInTheDocument();
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Daily drawdown");
-    expect(screen.getByRole("button", { name: /EMERGENCY STOP/ })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /RESUME TRADING/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Emergency stop/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Resume trading/ })).toBeInTheDocument();
   });
 
   it("emergency stop calls the kill-switch endpoint after confirmation", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const f = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ halted: true, closed_positions: 2 }), { status: 200 }));
     render(<TopBar data={dashboard()} connection="live" lastOk={Date.now()} onChanged={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: /EMERGENCY STOP/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Emergency stop/ }));
     await waitFor(() => expect(screen.getByText(/Closed 2 position/)).toBeInTheDocument());
     expect(f).toHaveBeenCalledWith("/api/proxy/control/kill-switch", expect.objectContaining({ method: "POST" }));
   });
@@ -92,7 +92,7 @@ describe("Home page", () => {
   it("renders backend data from the dashboard endpoint", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(dashboard()), { status: 200 }));
     render(<Home />);
-    await waitFor(() => expect(screen.getByText("CONNECTED")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Connected")).toBeInTheDocument());
     expect(screen.getByText("$10.0K")).toBeInTheDocument(); // equity from backend
   });
 
@@ -101,9 +101,34 @@ describe("Home page", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ detail: "backend unreachable" }), { status: 502 }));
     render(<Home />);
     await vi.advanceTimersByTimeAsync(10_000);
-    await waitFor(() => expect(screen.getByText("DISCONNECTED")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Disconnected")).toBeInTheDocument());
     expect(screen.getByRole("alert")).toHaveTextContent("backend unreachable");
     expect(screen.queryByText("$10.0K")).not.toBeInTheDocument();
     vi.useRealTimers();
+  });
+});
+
+describe("Overview", () => {
+  it("explains a cold market and draws one bar per scanned coin", async () => {
+    const { Hero } = await import("./Overview");
+    const d = dashboard();
+    d.status.market_mood = { mood: "COLD", breadth_pct: 22, median_h1_pct: -9, sample: 40, at: new Date().toISOString(),
+      reason: "only 22% of 40 coins are up this hour, typical coin -9.0%", changes: [-30, -12, -4, 2, 15], gate: true };
+    const { container } = render(<Hero d={d} />);
+    expect(screen.getByText("Cold")).toBeInTheDocument();
+    expect(screen.getByText(/Keeping cash/)).toBeInTheDocument();
+    expect(container.querySelectorAll("rect.strip-bar")).toHaveLength(5);
+  });
+
+  it("rejects an address that is not a Solana coin before calling the backend", async () => {
+    const { PinnedPanel } = await import("./Overview");
+    const f = vi.spyOn(globalThis, "fetch");
+    const d = dashboard();
+    d.status.strategy = "SNIPE";
+    render(<PinnedPanel d={d} onChanged={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Coin address"), { target: { value: "not-an-address" } });
+    fireEvent.click(screen.getByRole("button", { name: "Scalp it" }));
+    expect(screen.getByText(/doesn't look like a Solana coin address/)).toBeInTheDocument();
+    expect(f).not.toHaveBeenCalled();
   });
 });

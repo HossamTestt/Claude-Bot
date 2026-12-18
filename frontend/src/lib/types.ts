@@ -35,6 +35,38 @@ export interface Status {
   last_monitor_at: string | null;
   sol_price_usd: number | null;
   demo?: DemoState | null;
+  snipe_profiles?: string[];
+  market_mood?: MarketMood;
+  pinned_scalp?: PinnedCoin[];
+}
+
+export interface PinnedCoin {
+  mint: string;
+  symbol: string | null;
+  added_at: string;
+  until: string;
+  note: { state: "watching" | "waiting" | "rejected" | "bought" | "blocked"; text: string; at: string } | null;
+}
+
+export interface MarketMood {
+  mood: "HOT" | "NORMAL" | "COLD" | "UNKNOWN";
+  breadth_pct: number | null;
+  median_h1_pct: number | null;
+  sample: number;
+  at: string;
+  reason: string;
+  changes: number[];
+  gate: boolean;
+}
+
+export interface ReviewRow {
+  name: string;
+  trades: number;
+  wins: number;
+  win_rate: number | null;
+  pnl_usd: number;
+  avg_pnl_pct: number | null;
+  avg_hold_minutes: number | null;
 }
 
 export interface Portfolio {
@@ -69,6 +101,8 @@ export interface Risk {
   trailing_activation_pct?: number;
   trailing_distance_pct?: number;
   max_position_pct?: number;
+  max_position_usd?: number;
+  max_hold_minutes?: number;
   halted: boolean;
   halt_reason: string | null;
 }
@@ -94,6 +128,9 @@ export interface PositionRow {
   opened_at: string | null;
   exit_reason: string | null;
   realized_pnl_usd: number | null;
+  high_water_price_usd?: number | null;
+  strategy?: string | null;
+  profile?: string | null;
 }
 
 export interface FlowRow {
@@ -227,6 +264,7 @@ export interface Dashboard {
   risk_events: { id: number; kind: string; severity: string; message: string; at: string | null }[];
   performance: Performance;
   equity_curve: { t: string | null; equity: number }[];
+  review?: { by_profile: ReviewRow[]; by_exit: ReviewRow[] };
   integrations: Integration[];
   config: Record<string, unknown>;
 }

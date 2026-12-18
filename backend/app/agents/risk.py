@@ -188,13 +188,18 @@ def scalp_entry_signal(cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] |
     return True, f"PULLBACK-BOUNCE: -{pull:.1f}% from high, {buys}/{sells} buys/sells, volume {vr:.1f}x, R/R {rr:.1f}; {tech}"
 
 
-def classify_dex_profile(cand: Candidate, cfg: TradingConfig) -> tuple[SnipeProfile | None, str]:
-    """Which SNIPE profile owns a DEX-listed candidate (bonding-curve tokens belong to PUMP_FUN_EARLY_LAUNCH)."""
+def classify_dex_profile(cand: Candidate, cfg: TradingConfig, pinned: bool = False) -> tuple[SnipeProfile | None, str]:
+    """Which SNIPE profile owns a DEX-listed candidate (bonding-curve tokens belong to PUMP_FUN_EARLY_LAUNCH).
+
+    pinned = the user picked this coin to scalp: it is scalped whatever its age once it trades on a DEX pool
+    (all exit, realness, entry and risk checks still apply)."""
     dex = (cand.market.dex_id or "").lower()
     age = cand.age_minutes
     enabled = set(cfg.snipe_profiles)
     if dex == "pumpfun":
         return None, "still on the Pump.fun bonding curve (handled by PUMP_FUN_EARLY_LAUNCH)"
+    if pinned:
+        return SnipeProfile.DEX_SCALPING, "picked by you to scalp"
     graduated = dex in {d.lower() for d in cfg.pumpswap_dex_ids} or cand.discovery_source == "pumpportal_migrate"
     if graduated and age is not None and age <= cfg.pumpswap_max_pair_age_hours * 60:
         if SnipeProfile.PUMPSWAP_DEX in enabled:
@@ -208,11 +213,12 @@ def classify_dex_profile(cand: Candidate, cfg: TradingConfig) -> tuple[SnipeProf
                   if age is not None else "pair age unknown")
 
 
-def dex_profile_filters(profile: SnipeProfile, cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
-    """Profile-specific 'can I exit + is it real' filters (PUMPSWAP_DEX and DEX_SCALPING differ)."""
+def dex_profile_filters(profile: SnipeProfile, cand: Candidate, sec: SecurityReport, cfg: TradingConfig, pinned: bool = False) -> list[str]:
+    """Profile-specific 'can I exit + is it real' filters (PUMPSWAP_DEX and DEX_SCALPING differ).
+    A coin you picked skips only the scalping pair-age requirement (liquidity and every other check stay)."""
     if profile == SnipeProfile.DEX_SCALPING:
         return (snipe_exit_blockers(cand, sec, cfg, min_liquidity_usd=max(cfg.snipe_min_liquidity_usd, cfg.scalp_dex_min_liquidity_usd))
-                + snipe_realness_issues(cand, sec, cfg, min_age_minutes=cfg.scalp_dex_min_pair_age_minutes))
+                + snipe_realness_issues(cand, sec, cfg, min_age_minutes=cfg.snipe_min_age_minutes if pinned else cfg.scalp_dex_min_pair_age_minutes))
     return snipe_exit_blockers(cand, sec, cfg) + snipe_realness_issues(cand, sec, cfg)
 
 

@@ -348,3 +348,29 @@ async def test_jupiter_outage_falls_back_to_dex_price_for_stops(supervisor, mark
     pos = (await _positions(db))[0]
     assert pos.last_price_usd == pytest.approx(tok.price)  # DexScreener mid price still drives the stop
     assert res["exits"] == 1 and pos.status == "OPEN"  # stop fired; the sell needs Jupiter, so it is retried (not faked)
+
+
+# ---------------------------------------------------------------- coins you pick to scalp
+@pytest.mark.asyncio
+async def test_picked_coin_is_scalped_even_when_young(supervisor, market, db):
+    await _snipe(supervisor)
+    market.add(scalp_token(age_minutes=30))  # too young for automatic scalping (needs 60 min)
+    assert (await supervisor.scan_cycle())["entries"] == 0
+    await supervisor.pin_scalp(GOOD, 24, "SCALP")
+    await _allow_reprocess(db)
+    assert (await supervisor.scan_cycle())["entries"] == 1
+    pos = (await _positions(db))[0]
+    assert pos.profile == SnipeProfile.DEX_SCALPING.value
+    assert supervisor.pinned_status()[0]["note"]["state"] == "bought"
+
+
+@pytest.mark.asyncio
+async def test_picked_coin_still_needs_its_checks(supervisor, market, db):
+    await _snipe(supervisor)
+    market.add(scalp_token(freeze_authority="Freeze111"))
+    await supervisor.pin_scalp(GOOD, 24)
+    assert (await supervisor.scan_cycle())["entries"] == 0
+    note = supervisor.pinned_status()[0]["note"]
+    assert note["state"] == "rejected" and "freeze" in note["text"].lower()
+    await supervisor.unpin_scalp(GOOD)
+    assert supervisor.pinned_status() == []

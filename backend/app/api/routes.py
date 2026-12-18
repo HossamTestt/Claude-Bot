@@ -65,8 +65,9 @@ async def dashboard(req: Request) -> dict[str, Any]:
         # ---- portfolio & risk ----
         if cash is not None:
             pf, extra = await portfolio_state(s, mode, cash, strategy_params(cfg)["cooldown_minutes"],
-                                              since=paper_since if mode == "PAPER" else None)
-            exposure_limit = pf.equity_usd * cfg.max_portfolio_exposure_pct / 100
+                                              since=paper_since if mode == "PAPER" else None, streak_since=s_.streak_since())
+            sp = strategy_params(cfg)  # limits of the active strategy (SNIPE has its own)
+            exposure_limit = pf.equity_usd * sp["max_exposure_pct"] / 100
             out["portfolio"] = {
                 "mode": mode, "cash_usd": cash, "equity_usd": pf.equity_usd, "exposure_usd": pf.exposure_usd,
                 "unrealized_pnl_usd": extra["unrealized_pnl_usd"], "realized_today_usd": extra["realized_today_usd"],
@@ -75,15 +76,16 @@ async def dashboard(req: Request) -> dict[str, Any]:
             }
             out["risk"] = {
                 "exposure_pct": pf.exposure_usd / pf.equity_usd * 100 if pf.equity_usd else 0,
-                "max_exposure_pct": cfg.max_portfolio_exposure_pct,
+                "max_exposure_pct": sp["max_exposure_pct"],
                 "exposure_capacity_usd": max(0.0, exposure_limit - pf.exposure_usd),
-                "daily_drawdown_pct": pf.daily_drawdown_pct, "max_daily_drawdown_pct": cfg.max_daily_drawdown_pct,
-                "positions_capacity": max(0, cfg.max_open_positions - pf.open_positions), "max_open_positions": cfg.max_open_positions,
+                "daily_drawdown_pct": pf.daily_drawdown_pct, "max_daily_drawdown_pct": sp["max_daily_drawdown_pct"],
+                "positions_capacity": max(0, sp["max_open_positions"] - pf.open_positions), "max_open_positions": sp["max_open_positions"],
                 "trades_capacity": max(0, cfg.max_daily_trades - pf.trades_today),
-                "consecutive_losses": pf.consecutive_losses, "max_consecutive_losses": cfg.max_consecutive_losses,
-                "stop_loss_pct": cfg.stop_loss_pct, "take_profit_pct": cfg.take_profit_pct,
-                "trailing_activation_pct": cfg.trailing_activation_pct, "trailing_distance_pct": cfg.trailing_distance_pct,
-                "max_position_pct": cfg.max_position_pct, "halted": svc.risk.halted, "halt_reason": svc.risk.halt_reason,
+                "consecutive_losses": pf.consecutive_losses, "max_consecutive_losses": sp["max_consecutive_losses"],
+                "stop_loss_pct": sp["stop_loss_pct"], "take_profit_pct": sp["take_profit_pct"],
+                "trailing_activation_pct": sp["trailing_activation_pct"], "trailing_distance_pct": sp["trailing_distance_pct"],
+                "max_position_pct": sp["position_pct"], "max_position_usd": sp["max_position_usd"], "max_hold_minutes": sp["max_hold_minutes"],
+                "halted": svc.risk.halted, "halt_reason": svc.risk.halt_reason,
             }
         else:
             out["portfolio"] = {"mode": mode, "unavailable": cash_err}
@@ -144,7 +146,10 @@ async def dashboard(req: Request) -> dict[str, Any]:
         closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED").order_by(Position.closed_at))).scalars())
         perf = metrics_from_closed(closed)
         perf["unrealized_pnl_usd"] = out["portfolio"].get("unrealized_pnl_usd")
-        snaps = list((await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode).order_by(desc(PortfolioSnapshot.created_at)).limit(500))).scalars())
+        snap_q = select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode)
+        if mode == "PAPER" and paper_since is not None:  # a demo or reset starts a new paper account: don't chart the old balance
+            snap_q = snap_q.where(PortfolioSnapshot.created_at >= paper_since)
+        snaps = list((await s.execute(snap_q.order_by(desc(PortfolioSnapshot.created_at)).limit(500))).scalars())
         snaps.reverse()
         curve = [{"t": iso(x.created_at), "equity": x.equity_usd} for x in snaps]
         peak, mdd = 0.0, 0.0
@@ -154,6 +159,7 @@ async def dashboard(req: Request) -> dict[str, Any]:
                 mdd = max(mdd, (peak - pt["equity"]) / peak * 100)
         perf["max_drawdown_equity_pct"] = round(mdd, 4) if curve else None
         out["performance"] = perf
+        out["review"] = trade_review(closed)
         out["equity_curve"] = curve
 
         # ---- integrations ----
@@ -174,7 +180,38 @@ def _pos(p: Position) -> dict[str, Any]:
         "trailing_active": p.trailing_active, "trailing_stop_price_usd": p.trailing_stop_price_usd, "high_water_price_usd": p.high_water_price_usd,
         "opened_at": iso(p.created_at), "closed_at": iso(p.closed_at), "exit_price_usd": p.exit_price_usd, "exit_reason": p.exit_reason,
         "realized_pnl_usd": p.realized_pnl_usd, "fees_usd": (p.entry_fees_usd or 0) + (p.exit_fees_usd or 0),
+        "strategy": p.strategy, "profile": p.profile,
     }
+
+
+def trade_review(closed: list[Position]) -> dict[str, Any]:
+    """Post-trade review: what each profile and each exit type actually produced (bookkeeping closes excluded)."""
+    def bucket() -> dict[str, Any]:
+        return {"trades": 0, "wins": 0, "pnl_usd": 0.0, "pnl_pct_sum": 0.0, "hold_min_sum": 0.0}
+
+    def add(b: dict[str, Any], p: Position) -> None:
+        pnl = p.realized_pnl_usd or 0.0
+        b["trades"] += 1
+        b["wins"] += pnl > 0
+        b["pnl_usd"] += pnl
+        b["pnl_pct_sum"] += pnl / p.cost_usd * 100 if p.cost_usd else 0.0
+        if p.closed_at and p.created_at:
+            b["hold_min_sum"] += (p.closed_at - p.created_at).total_seconds() / 60
+
+    def done(name: str, b: dict[str, Any]) -> dict[str, Any]:
+        n = b["trades"]
+        return {"name": name, "trades": n, "wins": b["wins"], "win_rate": b["wins"] / n if n else None, "pnl_usd": round(b["pnl_usd"], 4),
+                "avg_pnl_pct": round(b["pnl_pct_sum"] / n, 2) if n else None, "avg_hold_minutes": round(b["hold_min_sum"] / n, 1) if n else None}
+
+    by_profile: dict[str, dict[str, Any]] = {}
+    by_exit: dict[str, dict[str, Any]] = {}
+    for p in closed:
+        if p.exit_reason in ("DEMO_END", "DEMO_RESET"):
+            continue
+        add(by_profile.setdefault(p.profile or str(p.strategy or "STANDARD"), bucket()), p)
+        add(by_exit.setdefault(p.exit_reason or "UNKNOWN", bucket()), p)
+    return {"by_profile": sorted((done(k, v) for k, v in by_profile.items()), key=lambda r: -r["trades"]),
+            "by_exit": sorted((done(k, v) for k, v in by_exit.items()), key=lambda r: -r["trades"])}
 
 
 def _log(l: SystemLog) -> dict[str, Any]:
@@ -394,6 +431,39 @@ async def scan_now(req: Request) -> dict[str, Any]:
     if s_._pipeline_lock.locked():
         raise HTTPException(409, "scan already in progress")
     return await s_.scan_cycle()
+
+
+class ScalpPick(BaseModel):
+    mint: str = Field(min_length=32, max_length=44, pattern=r"^[1-9A-HJ-NP-Za-km-z]+$")
+    hours: float = Field(24.0, gt=0, le=168)
+    symbol: str | None = Field(None, max_length=32)
+
+
+@router.get("/scalp-targets")
+async def scalp_targets(req: Request) -> list[dict[str, Any]]:
+    return sup(req).pinned_status()
+
+
+@router.post("/scalp-targets", dependencies=control)
+async def scalp_pick(req: Request, body: ScalpPick) -> list[dict[str, Any]]:
+    """You pick a coin; the bot scalps it with the DEX_SCALPING rules (every check and risk limit still applies)."""
+    from solders.pubkey import Pubkey
+    try:
+        Pubkey.from_string(body.mint)
+    except ValueError as e:
+        raise HTTPException(422, "not a valid Solana coin address") from e
+    s_ = sup(req)
+    if str(s_.cfg.strategy) != "SNIPE":
+        raise HTTPException(409, "switch the strategy to Snipe first: picked coins are scalped by the Snipe engine")
+    try:
+        return await s_.pin_scalp(body.mint, body.hours, body.symbol)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/scalp-targets/{mint}/remove", dependencies=control)
+async def scalp_unpick(req: Request, mint: str) -> list[dict[str, Any]]:
+    return await sup(req).unpin_scalp(mint)
 
 
 @router.post("/control/scan-pause", dependencies=control)

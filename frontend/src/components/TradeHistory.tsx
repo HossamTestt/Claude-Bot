@@ -36,50 +36,50 @@ export function TradeHistory({ refreshKey }: { refreshKey: number }) {
     return () => clearTimeout(t);
   }, [load, refreshKey]);
 
-  const sel = "rounded border border-line bg-ink-850 px-1.5 py-1 text-[11px] text-slate-300";
+  const sel = "rounded border border-line bg-ink-850 px-1.5 py-1 text-[13px] text-muted";
   return (
-    <Panel title="Trade History" accent="neon" bodyClass="p-0" right={<span className="num text-[10px] text-slate-500">{data ? `${data.total} orders` : ""}</span>}>
+    <Panel title="Trade History" accent="neon" bodyClass="p-0" right={<span className="num text-[12px] text-faint">{data ? `${data.total} orders` : ""}</span>}>
       <div className="flex flex-wrap gap-2 border-b border-line/60 px-3 py-2">
         <input aria-label="Search trades" placeholder="Search symbol / mint…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }}
-          className="min-w-40 flex-1 rounded border border-line bg-ink-850 px-2 py-1 text-[11px] text-slate-200 placeholder:text-slate-600" />
+          className="min-w-40 flex-1 rounded border border-line bg-ink-850 px-2 py-1 text-[13px] text-bone placeholder:text-faint" />
         <select aria-label="Side" className={sel} value={side} onChange={(e) => { setSide(e.target.value); setPage(0); }}><option value="">All sides</option><option>BUY</option><option>SELL</option></select>
         <select aria-label="Mode" className={sel} value={mode} onChange={(e) => { setMode(e.target.value); setPage(0); }}><option value="">All modes</option><option>PAPER</option><option>LIVE</option></select>
         <select aria-label="Status" className={sel} value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}><option value="">All status</option><option>FILLED</option><option>FAILED</option><option>SUBMITTED</option><option>PENDING</option></select>
       </div>
-      {error && <div className="px-3 py-2 text-[11px] text-red-300" role="alert">Unavailable: {error}</div>}
+      {error && <div className="px-3 py-2 text-[13px] text-down" role="alert">Unavailable: {error}</div>}
       {!data ? <Empty>Loading…</Empty> : data.items.length === 0 ? <Empty>No trades match.</Empty> : (
         <div className="scroll-thin overflow-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="bg-ink-850 text-[10px] tracking-wider text-slate-500 uppercase">
-              <tr><th className="px-3 py-1.5">Time</th><th className="px-2">Token</th><th className="px-2">Side</th><th className="px-2">Mode</th><th className="px-2">Status</th>
-                <th className="px-2 text-right">Notional</th><th className="px-2 text-right">Fill</th><th className="px-2 text-right">Fee</th><th className="px-2 text-right">Impact</th><th className="px-2 text-right">P&L</th><th className="px-3">Tx / Error</th></tr>
+          <table className="w-full text-left text-[13px]">
+            <thead className="bg-ink-850 text-[12px] text-faint">
+              <tr><th className="px-4 py-2.5">Time</th><th className="px-3">Token</th><th className="px-3">Side</th><th className="px-3">Mode</th><th className="px-3">Status</th>
+                <th className="px-3 text-right">Notional</th><th className="px-3 text-right">Fill</th><th className="px-3 text-right">Fee</th><th className="px-3 text-right">Impact</th><th className="px-3 text-right">P&L</th><th className="px-3">Tx / Error</th></tr>
             </thead>
             <tbody className="num">
               {data.items.map((t) => (
                 <tr key={t.id} className="border-t border-line/60 align-top">
-                  <td className="px-3 py-1.5 text-slate-400">{time(t.at)}<div className="text-[10px] text-slate-600">{t.at?.slice(0, 10)}</div></td>
-                  <td className="px-2 font-semibold text-slate-100">{t.symbol}<div className="text-[10px] font-normal text-slate-500">{short(t.mint)}</div></td>
-                  <td className={`px-2 font-bold ${t.side === "BUY" ? "text-emerald-400" : "text-red-400"}`}>{t.side}</td>
-                  <td className="px-2"><Badge kind={t.mode}>{t.mode}</Badge></td>
-                  <td className="px-2"><Badge kind={t.status}>{t.status}</Badge>{t.attempts > 1 && <div className="text-[9px] text-slate-500">{t.attempts} attempts</div>}</td>
-                  <td className="px-2 text-right text-slate-200">{usd(t.notional_usd)}</td>
-                  <td className="px-2 text-right text-slate-300">{price(t.fill_price_usd)}</td>
-                  <td className="px-2 text-right text-slate-400">{usd(t.fee_usd, 4)}</td>
-                  <td className="px-2 text-right text-slate-400">{pct(t.price_impact_pct, 2)}</td>
-                  <td className={`px-2 text-right ${(t.position?.realized_pnl_usd ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                  <td className="px-4 py-2.5 text-muted">{time(t.at)}<div className="text-[12px] text-faint">{t.at?.slice(0, 10)}</div></td>
+                  <td className="px-3 font-semibold text-bone">{t.symbol}<div className="text-[12px] font-normal text-faint">{short(t.mint)}</div></td>
+                  <td className={`px-2 font-bold ${t.side === "BUY" ? "text-up" : "text-down"}`}>{t.side}</td>
+                  <td className="px-3"><Badge kind={t.mode}>{t.mode}</Badge></td>
+                  <td className="px-3"><Badge kind={t.status}>{t.status}</Badge>{t.attempts > 1 && <div className="text-[13px] text-faint">{t.attempts} attempts</div>}</td>
+                  <td className="px-3 text-right text-bone">{usd(t.notional_usd)}</td>
+                  <td className="px-3 text-right text-muted">{price(t.fill_price_usd)}</td>
+                  <td className="px-3 text-right text-muted">{usd(t.fee_usd, 4)}</td>
+                  <td className="px-3 text-right text-muted">{pct(t.price_impact_pct, 2)}</td>
+                  <td className={`px-2 text-right ${(t.position?.realized_pnl_usd ?? 0) >= 0 ? "text-up" : "text-down"}`}>
                     {t.side === "SELL" && t.position?.realized_pnl_usd != null ? signedUsd(t.position.realized_pnl_usd) : "—"}
-                    {t.side === "SELL" && t.position?.exit_reason && <div className="text-[9px] text-slate-500">{t.position.exit_reason}</div>}
+                    {t.side === "SELL" && t.position?.exit_reason && <div className="text-[13px] text-faint">{t.position.exit_reason}</div>}
                   </td>
-                  <td className="max-w-56 px-3 text-[10px]">
+                  <td className="max-w-56 px-3 text-[12px]">
                     {t.transactions.map((x) => (
-                      <div key={x.signature} className="truncate text-slate-400" title={x.signature}>
+                      <div key={x.signature} className="truncate text-muted" title={x.signature}>
                         {x.signature.startsWith("paper-") ? <span className="text-cyanx/80">simulated</span> : (
                           <a className="text-neon underline" href={`https://solscan.io/tx/${x.signature}`} target="_blank" rel="noreferrer noopener">{short(x.signature, 6)}</a>
                         )} · {x.status}
                       </div>
                     ))}
-                    {t.error && <div className="truncate text-red-300/90" title={t.error}>{t.error}</div>}
-                    {t.route && <div className="text-slate-600">{t.route.join(" → ")}</div>}
+                    {t.error && <div className="truncate text-down/90" title={t.error}>{t.error}</div>}
+                    {t.route && <div className="text-faint">{t.route.join(" → ")}</div>}
                   </td>
                 </tr>
               ))}
@@ -88,9 +88,9 @@ export function TradeHistory({ refreshKey }: { refreshKey: number }) {
         </div>
       )}
       {data && data.total > PAGE && (
-        <div className="flex items-center justify-end gap-2 border-t border-line/60 px-3 py-1.5 text-[11px]">
+        <div className="flex items-center justify-end gap-2 border-t border-line/60 px-3 py-1.5 text-[13px]">
           <button className="rounded border border-line px-2 py-0.5 disabled:opacity-40" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>Prev</button>
-          <span className="num text-slate-500">{page + 1} / {Math.ceil(data.total / PAGE)}</span>
+          <span className="num text-faint">{page + 1} / {Math.ceil(data.total / PAGE)}</span>
           <button className="rounded border border-line px-2 py-0.5 disabled:opacity-40" disabled={(page + 1) * PAGE >= data.total} onClick={() => setPage((p) => p + 1)}>Next</button>
         </div>
       )}

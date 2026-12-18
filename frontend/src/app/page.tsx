@@ -3,18 +3,19 @@
 import { useState } from "react";
 import { AgentGrid } from "@/components/AgentGrid";
 import { Demo } from "@/components/Demo";
-import { AnalystPanel, ExecutorPanel, FilterPanel, IntegrationsPanel, LoggerPanel, MarketFlow, PerformancePanel, ProposalsPanel, RiskPanel, ScoutPanel } from "@/components/Panels";
+import { Hero, PinnedPanel, PositionsPanel, ReviewPanel } from "@/components/Overview";
+import { AnalystPanel, FilterPanel, IntegrationsPanel, LoggerPanel, MarketFlow, PerformancePanel, ProposalsPanel, RiskPanel, ScoutPanel } from "@/components/Panels";
 import { Settings } from "@/components/Settings";
 import { TokenDetailModal, type SelectedToken } from "@/components/TokenDetailModal";
 import { TopBar } from "@/components/TopBar";
 import { TradeHistory } from "@/components/TradeHistory";
 import { useDashboard } from "@/hooks/useDashboard";
 
-const TABS = ["Terminal", "Demo", "Trade History", "Settings"] as const;
+const TABS = ["Overview", "Demo", "Trade history", "Settings"] as const;
 
 export default function Home() {
   const { data, error, connection, lastOk, refresh } = useDashboard(3000);
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Terminal");
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
   const [tick, setTick] = useState(0);
   const [selected, setSelected] = useState<SelectedToken | null>(null);
   const changed = () => {
@@ -23,51 +24,57 @@ export default function Home() {
   };
 
   return (
-    <main className="mx-auto flex w-full max-w-[1800px] flex-col gap-3 p-3 md:p-4">
+    <main className="mx-auto flex w-full max-w-[1480px] flex-col gap-6 px-4 py-5 md:px-8 md:py-7">
       <TopBar data={data} connection={connection} lastOk={lastOk} onChanged={changed} />
 
       {connection === "disconnected" && (
-        <div className="rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200" role="alert">
-          Backend disconnected: {error}. {data ? "Showing the last received snapshot — values may be outdated." : "No data available."}
+        <div className="rounded-lg border border-down/40 bg-down/10 px-4 py-2.5 text-[13px] text-bone" role="alert">
+          Backend disconnected: {error}. {data ? "Showing the last snapshot received; values may be out of date." : "No data available."}
         </div>
       )}
 
-      <nav className="flex gap-1" aria-label="Views">
+      <nav className="flex gap-1 border-b border-line" aria-label="Views">
         {TABS.map((t) => (
           <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined}
-            className={`rounded-md px-3 py-1.5 text-[11px] font-semibold tracking-wider uppercase ${tab === t ? "bg-neon/15 text-sky-100 ring-1 ring-neon/50" : "text-slate-400 hover:text-slate-200"}`}>
+            className={`-mb-px border-b-2 px-4 py-2.5 text-[14px] font-medium transition ${tab === t ? "border-neon text-bone" : "border-transparent text-muted hover:text-bone"}`}>
             {t}
           </button>
         ))}
       </nav>
 
-      {tab === "Terminal" && (
+      {tab === "Overview" && (
         <>
-          <AgentGrid agents={data?.agents} />
+          <Hero d={data} />
           <ProposalsPanel rows={data?.proposals} mode={data?.status.mode} onChanged={changed} />
-          <div className="grid gap-3 xl:grid-cols-12">
-            <div className="xl:col-span-8"><MarketFlow rows={data?.market_flow} pumpFeed={data?.pump_feed} onSelect={setSelected} /></div>
-            <div className="grid gap-3 xl:col-span-4"><ScoutPanel d={data} onSelect={setSelected} /><IntegrationsPanel rows={data?.integrations} /></div>
+          <div className="grid gap-6 xl:grid-cols-12">
+            <div className="flex min-w-0 flex-col gap-6 xl:col-span-8">
+              <PositionsPanel rows={data?.positions} onChanged={changed} />
+              <MarketFlow rows={data?.market_flow} pumpFeed={data?.pump_feed} onSelect={setSelected} />
+              <div className="grid gap-6 lg:grid-cols-2">
+                <FilterPanel f={data?.filter} />
+                <AnalystPanel rows={data?.analyst} snipe={data?.status.strategy === "SNIPE"} />
+              </div>
+            </div>
+            <div className="flex min-w-0 flex-col gap-6 xl:col-span-4">
+              <PinnedPanel d={data} onChanged={changed} />
+              <ReviewPanel review={data?.review} loaded={Boolean(data)} />
+              <RiskPanel r={data?.risk} positions={data?.positions} />
+              <ScoutPanel d={data} onSelect={setSelected} />
+              <AgentGrid agents={data?.agents} />
+              <IntegrationsPanel rows={data?.integrations} />
+            </div>
           </div>
-          <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
-            <FilterPanel f={data?.filter} />
-            <AnalystPanel rows={data?.analyst} />
-            <RiskPanel r={data?.risk} positions={data?.positions} />
-          </div>
-          <div className="grid gap-3 xl:grid-cols-2">
-            <ExecutorPanel rows={data?.positions} onChanged={changed} />
-            <PerformancePanel d={data} />
-          </div>
+          <PerformancePanel d={data} />
           <LoggerPanel logs={data?.logs} />
         </>
       )}
       {tab === "Demo" && <Demo onChanged={changed} />}
-      {tab === "Trade History" && <TradeHistory refreshKey={tick + (data ? data.status.scan_count + data.status.monitor_count : 0)} />}
+      {tab === "Trade history" && <TradeHistory refreshKey={tick + (data ? data.status.scan_count + data.status.monitor_count : 0)} />}
       {tab === "Settings" && <Settings d={data} onChanged={changed} />}
       <TokenDetailModal selection={selected} dashboard={data} onClose={() => setSelected(null)} />
 
-      <footer className="pb-2 text-center text-[10px] text-slate-600">
-        GROK BOT Terminal · All figures come from the backend. Automated trading carries substantial risk of loss; nothing here is financial advice.
+      <footer className="pt-4 pb-2 text-center text-[12px] text-faint">
+        All figures come from the bot&apos;s backend. Automated trading can lose money; nothing here is financial advice.
       </footer>
     </main>
   );

@@ -37,6 +37,7 @@ from app.engine import lifecycle
 from app.engine.brokers import Fill, LiveBroker
 from app.engine.launch import LaunchTracker, TrackedLaunch, curve_issues, evaluate_launch, is_terminal
 from app.engine.lifecycle import State
+from app.engine.mood import MarketMood, Mood
 from app.engine.portfolio import metrics_from_closed, paper_account, portfolio_state, position_value
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
 from app.engine.technicals import analyze_technicals
@@ -118,7 +119,9 @@ class Supervisor(BaseAgent):
         self.scan_paused = False
         self.notifier = None  # e.g. TelegramBot: has .notify(text), must never block or raise
         self._entry_reason: dict[str, str] = {}
-        self.launches = LaunchTracker()  # PUMP_FUN_EARLY_LAUNCH watch list (in memory: launches are minutes old)
+        self.launches = LaunchTracker()
+        self.mood = MarketMood()  # breadth of the scanned market (engine/mood.py)
+        self.pinned_notes: dict[str, dict[str, str]] = {}  # coin you picked → last decision, shown on the dashboard
         self.launch_stats: dict[str, int] = {"tracked": 0, "snapshots": 0, "evaluated": 0, "qualified": 0}
         self._exec_prices: dict[int, deque[float]] = {}  # recent executable prices per open SNIPE position (volatility)
 
@@ -334,8 +337,9 @@ class Supervisor(BaseAgent):
                         .where(Position.strategy == Strategy.SNIPE.value, Position.status == "CLOSED",
                                Position.closed_at >= now - timedelta(hours=cfg.snipe_token_window_hours))
                         .distinct().limit(20))).scalars())
-            skip = (recent - set(scalp_targets)) | held | pend
-            extra = list(dict.fromkeys([*watch, *scalp_targets.keys(), *reentry_watch]))
+            pinned = self.pinned_mints() if snipe else set()
+            skip = (recent - set(scalp_targets) - pinned) | held | pend
+            extra = list(dict.fromkeys([*pinned, *watch, *scalp_targets.keys(), *reentry_watch]))
             try:
                 cands = await self.svc.scout.scan(cfg, skip, extra_mints=extra)
             except Exception as e:
@@ -344,6 +348,12 @@ class Supervisor(BaseAgent):
                 # DEX discovery is down: the DEX profiles skip this scan, the on-chain launch profile still runs
                 cands = []
                 await self.svc.logger.log("WARNING", "SCOUT", "dex_discovery_failed", f"DEX discovery unavailable this scan: {type(e).__name__}: {e}"[:300])
+            else:
+                before = self.mood.reading.mood
+                now_mood = self.mood.update([c.market.price_change_h1 for c in cands], cfg)
+                if now_mood.mood != before:
+                    await self.svc.logger.log("INFO", self.name, "market_mood", f"Market mood {before.value} → {now_mood.mood.value}: {now_mood.reason}",
+                                              now_mood.to_dict())
             summary = {"candidates": len(cands), "passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
             for c in cands:
                 if self._stopping.is_set():
@@ -403,9 +413,12 @@ class Supervisor(BaseAgent):
         snipe = cfg.strategy == Strategy.SNIPE
         profile: SnipeProfile | None = None
         snipe_blockers: list[str] = []
+        is_pinned = snipe and c.mint in self.pinned_mints()
         if snipe:
-            profile, why = classify_dex_profile(c, cfg)
-            snipe_blockers = dex_profile_filters(profile, c, sec, cfg) if profile else [f"no SNIPE profile: {why}"]
+            profile, why = classify_dex_profile(c, cfg, pinned=is_pinned)
+            snipe_blockers = dex_profile_filters(profile, c, sec, cfg, pinned=is_pinned) if profile else [f"no SNIPE profile: {why}"]
+            if is_pinned and snipe_blockers:
+                self._pin_note(c.mint, "rejected", "; ".join(snipe_blockers[:3]))
         async with self.svc.db.session() as s:
             chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
                                 verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
@@ -480,11 +493,16 @@ class Supervisor(BaseAgent):
             await self.svc.logger.log("INFO", "ANALYST", "snipe_signal" if sig_ok else "snipe_no_signal", f"{label}: {profile}: {sig_msg}",
                                       {"mint": c.mint, "profile": profile})
             if not sig_ok:
+                if is_pinned:
+                    self._pin_note(c.mint, "waiting", sig_msg)
                 return out
             self._entry_reason[c.mint] = f"{profile}: {sig_msg}"
             out["opportunities"] += 1
             entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=profile, entry_issues=[])
             out["entries"] += 1 if entered else 0
+            if is_pinned:
+                self._pin_note(c.mint, "bought" if entered else "blocked",
+                               sig_msg if entered else "setup found, but the risk check or execution said no (see the event log)")
             return out
         if ana.tier not in (Tier.OPPORTUNITY, Tier.HIGH_PRIORITY):
             return out
@@ -738,7 +756,7 @@ class Supervisor(BaseAgent):
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
-                since=since,
+                since=since, streak_since=self.streak_since(),
             )
 
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
@@ -748,6 +766,15 @@ class Supervisor(BaseAgent):
         mode = broker.mode if broker else cfg.mode.value
         if mode == "PAPER" and self.demo_time_up():
             await self.svc.logger.log("INFO", self.name, "demo_no_entry", f"{c.symbol or c.mint[:8]}: demo time is up, no new entries")
+            return False
+        label = c.symbol or c.mint[:8]
+        mood = self.mood.reading
+        if cfg.mood_gate_enabled and mood.mood == Mood.COLD:
+            why = f"market mood COLD ({mood.reason}): keeping cash"
+            async with self.svc.db.session() as s:
+                opp = await s.get(Opportunity, opp_id)
+                await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": [why]})
+            await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: {why}", {"mint": c.mint, "mood": mood.to_dict()})
             return False
         pf, _ = await self._portfolio(mode)
         dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg, profile=profile, entry_issues=entry_issues)
@@ -1103,7 +1130,7 @@ class Supervisor(BaseAgent):
                 scalp_enabled=self.cfg.scalp_enabled,
                 scalp_cooldown_minutes=self.cfg.scalp_reentry_cooldown_minutes,
                 scalp_max_reentries=self.cfg.scalp_max_reentries,
-                since=since,
+                since=since, streak_since=self.streak_since(),
             )
             closed = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED",
                                                                   *([Position.closed_at >= since] if since is not None else []))
@@ -1133,9 +1160,16 @@ class Supervisor(BaseAgent):
                     closed += 1
         return {"halted": True, "reason": reason, "closed_positions": closed}
 
+    def streak_since(self) -> datetime | None:
+        v = self.svc.config.runtime.get("streak_reset_at")
+        try:
+            return datetime.fromisoformat(v) if v else None
+        except ValueError:
+            return None
+
     async def resume(self, actor: str = "USER") -> None:
         self.svc.risk.resume()
-        await self.svc.config.set_runtime(halted=False, halt_reason=None)
+        await self.svc.config.set_runtime(halted=False, halt_reason=None, streak_reset_at=datetime.now(UTC).isoformat())
         await self.svc.logger.log("WARNING", self.name, "trading_resumed", f"Trading resumed by {actor}")
 
     async def set_mode(self, mode: TradingMode, actor: str = "USER") -> TradingConfig:
@@ -1396,6 +1430,43 @@ class Supervisor(BaseAgent):
                                 "max_portfolio_exposure_pct": self.cfg.max_portfolio_exposure_pct},
         }
 
+    # ------------------------------------------------------------------ coins the user picked to scalp
+    def pinned_entries(self) -> list[dict[str, Any]]:
+        now = datetime.now(UTC)
+        out = []
+        for e in self.svc.config.runtime.get("pinned_scalp") or []:
+            try:
+                if datetime.fromisoformat(e["until"]) > now:
+                    out.append(e)
+            except (KeyError, ValueError):
+                continue
+        return out
+
+    def pinned_mints(self) -> set[str]:
+        return {e["mint"] for e in self.pinned_entries()}
+
+    def _pin_note(self, mint: str, state: str, text: str) -> None:
+        self.pinned_notes[mint] = {"state": state, "text": text[:300], "at": datetime.now(UTC).isoformat()}
+
+    async def pin_scalp(self, mint: str, hours: float, symbol: str | None = None) -> list[dict[str, Any]]:
+        now = datetime.now(UTC)
+        keep = [e for e in self.pinned_entries() if e["mint"] != mint]
+        if len(keep) >= 10:
+            raise ValueError("at most 10 coins can be picked at once; remove one first")
+        keep.append({"mint": mint, "symbol": symbol, "added_at": now.isoformat(), "until": (now + timedelta(hours=hours)).isoformat()})
+        await self.svc.config.set_runtime(pinned_scalp=keep)
+        self._pin_note(mint, "watching", "added; checked on every scan")
+        await self.svc.logger.log("INFO", self.name, "scalp_pinned", f"{symbol or mint[:8]}: you picked this coin to scalp for {hours:g}h", {"mint": mint})
+        return self.pinned_status()
+
+    async def unpin_scalp(self, mint: str) -> list[dict[str, Any]]:
+        await self.svc.config.set_runtime(pinned_scalp=[e for e in self.pinned_entries() if e["mint"] != mint])
+        self.pinned_notes.pop(mint, None)
+        return self.pinned_status()
+
+    def pinned_status(self) -> list[dict[str, Any]]:
+        return [{**e, "note": self.pinned_notes.get(e["mint"])} for e in self.pinned_entries()]
+
     def status(self) -> dict[str, Any]:
         rt = self.svc.config.runtime
         return {
@@ -1419,6 +1490,8 @@ class Supervisor(BaseAgent):
             "strategy": str(self.cfg.strategy),
             "snipe_profiles": [p.value for p in self.cfg.snipe_profiles],
             "launches": dict(self.launch_stats),
+            "market_mood": {**self.mood.reading.to_dict(), "gate": self.cfg.mood_gate_enabled},
+            "pinned_scalp": self.pinned_status(),
             "demo": rt.get("demo"),
         }
 

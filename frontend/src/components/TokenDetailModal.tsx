@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { age, ago, pct, price, scoreColor, short, usd } from "@/lib/format";
+import { age, ago, pct, price, scoreColor, short, time, usd } from "@/lib/format";
 import type { Dashboard, FlowRow, PumpFeedRow } from "@/lib/types";
 import { Badge } from "./ui";
 
@@ -34,7 +34,7 @@ interface TechnicalsData {
 function TechnicalChart({ ta }: { ta: TechnicalsData }) {
   const cs = ta.candles;
   if (cs.length < 2) {
-    return <div className="py-4 text-center text-[11px] text-slate-400">{ta.summary}</div>;
+    return <div className="py-4 text-center text-[13px] text-muted">{ta.summary}</div>;
   }
   const W = 560;
   const H = 170;
@@ -97,6 +97,7 @@ export function TokenDetailModal({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [pinMsg, setPinMsg] = useState<{ mint: string; ok: boolean; text: string } | null>(null);
   const [taState, setTaState] = useState<{ mint: string; data: TechnicalsData | null } | null>(null);
 
   const activeMint = selection?.row.mint ?? null;
@@ -130,6 +131,23 @@ export function TokenDetailModal({
   const analystMatch = dashboard?.analyst.find((a) => a.mint === mint);
   const flowMatch = selection.kind === "flow" ? selection.row : dashboard?.market_flow.find((m) => m.mint === mint);
 
+  const snipe = dashboard?.status.strategy === "SNIPE";
+  const pinned = dashboard?.status.pinned_scalp?.some((p) => p.mint === mint) ?? false;
+  const DECISION_EVENTS = new Set(["snipe_reject", "snipe_pass", "snipe_signal", "snipe_no_signal", "trade_rejected", "trade_approved",
+    "execution_failed", "position_opened", "position_closed", "token_reject", "token_review", "token_pass"]);
+  const decisions = (dashboard?.logs ?? [])
+    .filter((l) => DECISION_EVENTS.has(l.event) && symbol !== "?" && (l.message.startsWith(`${symbol}:`) || l.message.startsWith(`$${symbol.replace(/^\$/, "")}:`)))
+    .slice(0, 4);
+
+  async function pinScalp() {
+    try {
+      await api("scalp-targets", { method: "POST", body: { mint, symbol: symbol === "?" ? null : symbol, hours: 24 } });
+      setPinMsg({ mint, ok: true, text: "Added. The bot checks this coin on every scan for the next 24 hours and scalps a healthy pullback that bounces." });
+    } catch (e) {
+      setPinMsg({ mint, ok: false, text: (e as Error).message });
+    }
+  }
+
   async function copyMint() {
     try {
       await navigator.clipboard.writeText(mint);
@@ -155,8 +173,8 @@ export function TokenDetailModal({
         <div className="flex items-start justify-between gap-4 border-b border-line pb-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-white">{symbol}</h2>
-              {name !== symbol && <span className="text-xs text-slate-300">{name}</span>}
+              <h2 className="text-base font-bold text-bone">{symbol}</h2>
+              {name !== symbol && <span className="text-[13px] text-muted">{name}</span>}
               {selection.kind === "flow" ? (
                 <Badge kind={selection.row.tier ?? selection.row.state}>{selection.row.state.replaceAll("_", " ")}</Badge>
               ) : (
@@ -165,33 +183,41 @@ export function TokenDetailModal({
                 </Badge>
               )}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-              <code className="rounded bg-ink-950 px-2 py-0.5 text-slate-300">{short(mint, 8)}</code>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px]">
+              <code className="rounded bg-ink-950 px-2 py-0.5 text-muted">{short(mint, 8)}</code>
               <button
                 type="button"
                 onClick={copyMint}
-                className="rounded border border-line bg-ink-850 px-2 py-0.5 text-[10px] font-medium text-cyanx hover:border-cyanx/60"
+                className="rounded border border-line bg-ink-850 px-2 py-0.5 text-[12px] font-medium text-cyanx hover:border-cyanx/60"
               >
                 {copied ? "Copied!" : "Copy Mint"}
               </button>
-              <a href={`https://pump.fun/coin/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[10px] text-emerald-300 hover:border-emerald-400/60">
+              <a href={`https://pump.fun/coin/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-up hover:border-emerald-400/60">
                 Pump.fun ↗
               </a>
-              <a href={`https://dexscreener.com/solana/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[10px] text-cyanx hover:border-cyanx/60">
+              <a href={`https://dexscreener.com/solana/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-cyanx hover:border-cyanx/60">
                 DexScreener ↗
               </a>
-              <a href={`https://rugcheck.xyz/tokens/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[10px] text-amber-300 hover:border-amber-400/60">
+              <a href={`https://rugcheck.xyz/tokens/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-caution hover:border-amber-400/60">
                 RugCheck ↗
               </a>
-              <a href={`https://solscan.io/token/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[10px] text-slate-300 hover:border-slate-400">
+              <a href={`https://solscan.io/token/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-muted hover:border-slate-400">
                 Solscan ↗
               </a>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <button type="button" onClick={pinScalp} disabled={!snipe || pinned}
+                className="rounded-lg bg-neon px-3.5 py-1.5 text-[13px] font-medium text-ink-950 hover:bg-neon/90 disabled:cursor-not-allowed disabled:opacity-50">
+                {pinned ? "Picked for scalping" : "Scalp this coin"}
+              </button>
+              {!snipe && <span className="text-[12px] text-faint">Switch the strategy to Snipe in Settings to scalp a coin you pick.</span>}
+              {pinMsg && pinMsg.mint === mint && <span className={`text-[13px] ${pinMsg.ok ? "text-up" : "text-down"}`} role="status">{pinMsg.text}</span>}
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-line px-2.5 py-1 text-xs font-bold text-slate-300 hover:border-slate-400 hover:text-white"
+            className="rounded border border-line px-2.5 py-1 text-[13px] font-bold text-muted hover:border-slate-400 hover:text-bone"
             aria-label="Close details"
           >
             ✕
@@ -201,12 +227,12 @@ export function TokenDetailModal({
         {/* Market snapshot */}
         <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div className="rounded border border-line bg-ink-900/90 p-2.5">
-            <div className="text-[10px] uppercase text-slate-400">Price</div>
-            <div className="num mt-0.5 text-sm font-semibold text-white">{flowMatch ? price(flowMatch.price_usd) : "—"}</div>
+            <div className="text-[12px] text-muted">Price</div>
+            <div className="num mt-0.5 text-sm font-semibold text-bone">{flowMatch ? price(flowMatch.price_usd) : "—"}</div>
           </div>
           <div className="rounded border border-line bg-ink-900/90 p-2.5">
-            <div className="text-[10px] uppercase text-slate-400">Market Cap</div>
-            <div className="num mt-0.5 text-sm font-semibold text-white">
+            <div className="text-[12px] text-muted">Market Cap</div>
+            <div className="num mt-0.5 text-sm font-semibold text-bone">
               {flowMatch?.market_cap_usd != null
                 ? usd(flowMatch.market_cap_usd)
                 : selection.kind === "pump" && selection.row.market_cap_sol != null
@@ -215,21 +241,21 @@ export function TokenDetailModal({
             </div>
           </div>
           <div className="rounded border border-line bg-ink-900/90 p-2.5">
-            <div className="text-[10px] uppercase text-slate-400">Liquidity</div>
-            <div className="num mt-0.5 text-sm font-semibold text-white">{flowMatch ? usd(flowMatch.liquidity_usd) : "—"}</div>
+            <div className="text-[12px] text-muted">Liquidity</div>
+            <div className="num mt-0.5 text-sm font-semibold text-bone">{flowMatch ? usd(flowMatch.liquidity_usd) : "—"}</div>
           </div>
           <div className="rounded border border-line bg-ink-900/90 p-2.5">
-            <div className="text-[10px] uppercase text-slate-400">Vol 1h / 1h Chg</div>
-            <div className="num mt-0.5 text-sm font-semibold text-white">
+            <div className="text-[12px] text-muted">Vol 1h / 1h Chg</div>
+            <div className="num mt-0.5 text-sm font-semibold text-bone">
               {flowMatch ? `${usd(flowMatch.volume_h1)} (${pct(flowMatch.price_change_h1, 1, true)})` : "—"}
             </div>
           </div>
         </div>
 
         {selection.kind === "pump" && (
-          <div className="mt-3 rounded border border-emerald-500/30 bg-emerald-500/5 p-3 text-[11px] text-slate-200">
-            <div className="font-semibold text-emerald-300">PumpPortal WebSocket Event</div>
-            <div className="mt-1 flex flex-wrap gap-4 text-slate-300">
+          <div className="mt-3 rounded border border-emerald-500/30 bg-emerald-500/5 p-3 text-[13px] text-bone">
+            <div className="font-semibold text-up">PumpPortal WebSocket Event</div>
+            <div className="mt-1 flex flex-wrap gap-4 text-muted">
               <span>Seen: {ago(selection.row.received_at)}</span>
               <span>Init Buy: {selection.row.sol_amount != null ? `${selection.row.sol_amount.toFixed(3)} SOL` : "—"}</span>
               <span>Curve SOL: {selection.row.v_sol_in_bonding_curve != null ? `${selection.row.v_sol_in_bonding_curve.toFixed(2)} SOL` : "—"}</span>
@@ -241,76 +267,85 @@ export function TokenDetailModal({
         {/* Technical Chart + Support / Resistance */}
         <div className="mt-4 rounded border border-line bg-ink-900/85 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-cyanx">Technicals · Support &amp; Resistance</span>
+            <span className="text-[13px] font-semibold text-cyanx">Technicals · Support &amp; Resistance</span>
             {ta && (
-              <div className="flex flex-wrap items-center gap-2 text-[10px]">
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <Badge kind={ta.signal === "BULLISH_BOUNCE" || ta.signal === "UPTREND" ? "PASS" : ta.signal === "AT_RESISTANCE" || ta.signal === "DOWNTREND" ? "REJECT" : "REVIEW"}>
                   {ta.signal}
                 </Badge>
-                <span className="num text-slate-200">Bounce: <b>{ta.bounce_score.toFixed(0)}/100</b></span>
-                {ta.rsi_14 !== null && <span className="num text-slate-300">RSI: <b>{ta.rsi_14.toFixed(1)}</b></span>}
+                <span className="num text-bone">Bounce: <b>{ta.bounce_score.toFixed(0)}/100</b></span>
+                {ta.rsi_14 !== null && <span className="num text-muted">RSI: <b>{ta.rsi_14.toFixed(1)}</b></span>}
               </div>
             )}
           </div>
           {taLoading ? (
-            <div className="py-6 text-center text-[11px] text-slate-400">Loading OHLCV &amp; Support/Resistance…</div>
+            <div className="py-6 text-center text-[13px] text-muted">Loading OHLCV &amp; Support/Resistance…</div>
           ) : ta ? (
             <>
               <TechnicalChart ta={ta} />
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted">
                 <span>{ta.summary}</span>
-                <span className="num text-[10px] text-slate-400">
+                <span className="num text-[12px] text-muted">
                   {ta.dist_to_support_pct !== null ? `Sup: -${ta.dist_to_support_pct}%` : ""}
                   {ta.dist_to_resistance_pct !== null ? ` · Res: +${ta.dist_to_resistance_pct}%` : ""}
                 </span>
               </div>
             </>
           ) : (
-            <div className="py-4 text-center text-[11px] text-slate-400">Technical chart unavailable for this token yet.</div>
+            <div className="py-4 text-center text-[13px] text-muted">Technical chart unavailable for this token yet.</div>
           )}
         </div>
 
         {/* Filter Security Check */}
         <div className="mt-4 rounded border border-line bg-ink-900/80 p-3">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">02 · Security Filter</span>
-            {filterMatch ? <Badge kind={filterMatch.verdict}>{filterMatch.verdict}</Badge> : <span className="text-[11px] text-slate-400">Not filtered yet</span>}
+            <span className="text-[13px] font-semibold text-up">02 · Security Filter</span>
+            {filterMatch ? <Badge kind={filterMatch.verdict}>{filterMatch.verdict}</Badge> : <span className="text-[13px] text-muted">Not filtered yet</span>}
           </div>
           {filterMatch && (
-            <div className="mt-2 space-y-1.5 text-[11px]">
+            <div className="mt-2 space-y-1.5 text-[13px]">
               {filterMatch.reasons.length > 0 && (
-                <ul className="list-disc space-y-0.5 pl-4 text-slate-200">
+                <ul className="list-disc space-y-0.5 pl-4 text-bone">
                   {filterMatch.reasons.map((r, i) => <li key={i}>{r}</li>)}
                 </ul>
               )}
               {filterMatch.unavailable.length > 0 && (
-                <div className="text-amber-300/90">Unavailable checks: {filterMatch.unavailable.join(", ")}</div>
+                <div className="text-caution/90">Unavailable checks: {filterMatch.unavailable.join(", ")}</div>
               )}
             </div>
           )}
         </div>
 
+        {decisions.length > 0 && (
+          <div className="mt-3 rounded-lg border border-line bg-ink-900/80 p-4">
+            <div className="text-[14px] font-semibold text-bone">What the bot decided</div>
+            <ul className="mt-2 space-y-1.5 text-[13px] text-muted">
+              {decisions.map((l) => <li key={l.id}><span className="num text-faint">{time(l.at)}</span> {l.message.replace(/^\$?[^:]+:\s*/, "")}</li>)}
+            </ul>
+          </div>
+        )}
+
         {/* Analyst Score */}
         <div className="mt-3 rounded border border-line bg-ink-900/80 p-3">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-purple-300">03 · Analyst Score</span>
+            <span className="text-[13px] font-semibold text-ai">{snipe ? "Standard score (for reference only in Snipe mode)" : "Analyst score"}</span>
             {analystMatch ? (
               <div className="flex items-center gap-2">
                 <span className={`num text-sm font-bold ${scoreColor(analystMatch.score)}`}>{analystMatch.score.toFixed(1)} / 100</span>
-                <Badge kind={analystMatch.tier}>{analystMatch.tier}</Badge>
+                {snipe ? <span className="text-[12px] text-faint">does not decide trades</span> : <Badge kind={analystMatch.tier}>{analystMatch.tier}</Badge>}
               </div>
             ) : (
-              <span className="text-[11px] text-slate-400">Not scored (must PASS filter first)</span>
+              <span className="text-[13px] text-muted">Not scored (must PASS filter first)</span>
             )}
           </div>
           {analystMatch && (
-            <div className="mt-2 space-y-2 text-[11px]">
-              <p className="text-slate-200">{analystMatch.explanation}</p>
+            <div className="mt-2 space-y-2 text-[13px]">
+              <p className="text-bone">{analystMatch.explanation}</p>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {Object.values(analystMatch.factors).map((f) => (
                   <div key={f.name} className="flex items-center justify-between rounded bg-ink-950/80 px-2 py-1">
-                    <span className="text-slate-300">{f.name}</span>
-                    <span className="num font-semibold text-white">{f.score === null ? "n/a" : f.score.toFixed(0)}</span>
+                    <span className="text-muted">{f.name}</span>
+                    <span className="num font-semibold text-bone">{f.score === null ? "n/a" : f.score.toFixed(0)}</span>
                   </div>
                 ))}
               </div>

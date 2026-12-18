@@ -91,6 +91,7 @@ async def portfolio_state(
     scalp_cooldown_minutes: float = 1.0,
     scalp_max_reentries: int = 3,
     since: datetime | None = None,
+    streak_since: datetime | None = None,
 ) -> tuple[PortfolioState, dict[str, Any]]:
     """`since` scopes history (closed trades, snapshots, trade counts) to a session, e.g. a demo run
     on a fresh paper account, so results from an earlier account don't leak into its risk limits."""
@@ -140,7 +141,8 @@ async def portfolio_state(
     pf = PortfolioState(
         equity_usd=equity, cash_usd=cash_usd, exposure_usd=exposure, open_positions=len(opens),
         day_start_equity_usd=day_start_equity, trades_today=int(trades_today),
-        consecutive_losses=consecutive_losses(recent_closed), held_mints={p.token.mint for p in opens}, cooldown_mints=cooldown,
+        # after you resume trading, the loss streak restarts (otherwise old losses would halt it again at once)
+        consecutive_losses=consecutive_losses([p for p in recent_closed if streak_since is None or (p.closed_at and _aware(p.closed_at) >= streak_since)]), held_mints={p.token.mint for p in opens}, cooldown_mints=cooldown,
     )
     extra = {"unrealized_pnl_usd": unrealized, "realized_today_usd": realized_today}
     return pf, extra

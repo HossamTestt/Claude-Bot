@@ -44,6 +44,9 @@ COMMANDS = [
     ("scan_on", "تشغيل البحث عن عملات"),
     ("log", "آخر قرارات البوت"),
     ("close", "اقفل صفقة: /close 12"),
+    ("scalp", "اسكالب عملة بعينها: /scalp العنوان"),
+    ("unscalp", "شيل عملة من الاسكالب: /unscalp العنوان"),
+    ("scalps", "العملات اللي اخترتها للاسكالب"),
     ("kill", "إيقاف طوارئ وقفل كل الصفقات"),
     ("resume", "استئناف التداول بعد الإيقاف"),
     ("help", "شرح الأوامر"),
@@ -238,7 +241,7 @@ class TelegramBot:
             "start": self.cmd_menu, "menu": self.cmd_menu, "help": self.cmd_help, "status": self.cmd_status,
             "positions": self.cmd_positions, "trades": self.cmd_trades, "demo": self.cmd_demo, "demo_start": self.cmd_demo_start,
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
-            "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "kill": self.cmd_kill,
+            "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume,
         }
         h = handlers.get(cmd)
@@ -277,6 +280,9 @@ class TelegramBot:
             f"صفقات مفتوحة: {pf.open_positions} · صفقات النهارده: {pf.trades_today}",
             f"آخر مسح: {_ago(datetime.fromisoformat(st['last_scan_at']), datetime.now(UTC)) if st.get('last_scan_at') else '—'} · عدد المسحات: {st['scan_count']}",
         ]
+        mm = st.get("market_mood") or {}
+        mood_ar = {"HOT": "🔥 سخن", "NORMAL": "عادي", "COLD": "🥶 بارد (البوت ماسك الكاش ومش بيدخل صفقات جديدة)", "UNKNOWN": "لسه مفيش بيانات كفاية"}
+        lines.append(f"مزاج السوق: {mood_ar.get(mm.get('mood', 'UNKNOWN'), '—')}" + (f" · {mm['breadth_pct']:.0f}% من العملات طالعة الساعة دي" if mm.get("breadth_pct") is not None else ""))
         d = st.get("demo")
         if d:
             lines.append(f"الديمو: {_e(d['phase'])} · بدأ بـ {_usd(d['starting_balance_usd'])} لمدة {d['hours']:g} ساعة")
@@ -390,6 +396,41 @@ class TelegramBot:
             await self.send(chat_id, "لسه مفيش قرارات.", self.menu_keyboard())
             return
         lines = ["<b>آخر القرارات</b>"] + [f"• {_e(r.message[:220])}" for r in reversed(rows)]
+        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+
+    async def cmd_scalp(self, chat_id: int, args: list[str]) -> None:
+        from solders.pubkey import Pubkey
+        if not args:
+            raise ValueError("الصيغة: /scalp عنوان_العملة [عدد الساعات، افتراضي 24]")
+        try:
+            Pubkey.from_string(args[0])
+        except ValueError as e:
+            raise ValueError("ده مش عنوان عملة سولانا صحيح.") from e
+        if str(self.sup.cfg.strategy) != "SNIPE":
+            raise ValueError("غيّر الاستراتيجية لـ SNIPE الأول (/snipe): الاسكالب على عملة بعينها شغال من خلالها.")
+        hours = float(args[1]) if len(args) > 1 else 24.0
+        if not 0 < hours <= 168:
+            raise ValueError("عدد الساعات لازم يكون بين 0 و 168.")
+        await self.sup.pin_scalp(args[0], hours)
+        await self.send(chat_id, f"🎯 هراقب <code>{_e(args[0])}</code> كل لفة لمدة {hours:g} ساعة وأدخل اسكالب لما يحصل pullback وارتداد بشراء قوي."
+                        "\nكل فحوص الأمان وحدود المخاطرة لسه شغالة. /scalps يوريك آخر قرار.", self.menu_keyboard())
+
+    async def cmd_unscalp(self, chat_id: int, args: list[str]) -> None:
+        if not args:
+            raise ValueError("الصيغة: /unscalp عنوان_العملة")
+        await self.sup.unpin_scalp(args[0])
+        await self.send(chat_id, "✅ اتشالت من قائمة الاسكالب. لو فيه صفقة مفتوحة عليها هتكمّل بقواعدها.", self.menu_keyboard())
+
+    async def cmd_scalps(self, chat_id: int, _: list[str]) -> None:
+        rows = self.sup.pinned_status()
+        if not rows:
+            await self.send(chat_id, "مفيش عملات مختارة. ابعت /scalp وبعده العنوان.", self.menu_keyboard())
+            return
+        state = {"watching": "بيراقب", "waiting": "مستني إشارة", "rejected": "مرفوضة", "bought": "دخل", "blocked": "الإشارة اتمنعت"}
+        lines = ["<b>العملات اللي اخترتها للاسكالب</b>"]
+        for r in rows:
+            n = r.get("note") or {}
+            lines.append(f"• {_e(r.get('symbol') or r['mint'][:8])}: {state.get(n.get('state', ''), 'بيراقب')} {_e(n.get('text', ''))[:180]}")
         await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
 
     async def cmd_close(self, chat_id: int, args: list[str]) -> None:

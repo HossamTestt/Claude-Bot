@@ -98,22 +98,22 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
   return (
     <div className="grid gap-3">
       <Panel title="Demo trading" accent="cyan"
-        right={d && <span className="num text-[10px] text-slate-400">{d.phase === "FINISHED" ? "finished" : d.phase === "ENDING" ? "closing positions…" : `ends in ${remaining(d.ends_at, now)}`}</span>}>
+        right={d && <span className="num text-[12px] text-muted">{d.phase === "FINISHED" ? "finished" : d.phase === "ENDING" ? "closing positions…" : `ends in ${remaining(d.ends_at, now)}`}</span>}>
         <div className="flex flex-wrap items-end gap-3">
-          <label className="text-[11px] text-slate-400">
+          <label className="text-[13px] text-muted">
             Virtual balance ($)
             <input type="number" min={10} value={balance} onChange={(e) => setBalance(e.target.value)} disabled={busy}
-              className="num mt-1 block w-32 rounded border border-line bg-black/30 px-2 py-1.5 text-sm text-slate-100" />
+              className="num mt-1 block w-32 rounded border border-line bg-black/30 px-2 py-1.5 text-sm text-bone" />
           </label>
-          <label className="text-[11px] text-slate-400">
+          <label className="text-[13px] text-muted">
             Duration (hours)
             <input type="number" min={0.25} max={48} step={0.25} value={hours} onChange={(e) => setHours(e.target.value)} disabled={busy}
-              className="num mt-1 block w-24 rounded border border-line bg-black/30 px-2 py-1.5 text-sm text-slate-100" />
+              className="num mt-1 block w-24 rounded border border-line bg-black/30 px-2 py-1.5 text-sm text-bone" />
           </label>
           <div className="flex gap-1">
             {PRESET_HOURS.map((h) => (
               <button key={h} onClick={() => setHours(String(h))} disabled={busy}
-                className={`rounded px-2 py-1.5 text-[11px] ${hours === String(h) ? "bg-cyan-400/15 text-cyan-200 ring-1 ring-cyan-400/50" : "text-slate-400 hover:text-slate-200"}`}>
+                className={`rounded px-2 py-1.5 text-[13px] ${hours === String(h) ? "bg-cyan-400/15 text-cyanx ring-1 ring-cyan-400/50" : "text-muted hover:text-bone"}`}>
                 {h}h
               </button>
             ))}
@@ -124,22 +124,22 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
           </button>
           {running && (
             <button onClick={stop} disabled={busy}
-              className="rounded-md bg-red-500/15 px-4 py-1.5 text-[12px] font-semibold text-red-200 ring-1 ring-red-500/40 hover:bg-red-500/25 disabled:opacity-50">
+              className="rounded-md bg-red-500/15 px-4 py-1.5 text-[12px] font-semibold text-down ring-1 ring-red-500/40 hover:bg-red-500/25 disabled:opacity-50">
               End now
             </button>
           )}
         </div>
-        <p className="mt-2 text-[11px] text-slate-500">
+        <p className="mt-2 text-[13px] text-faint">
           Paper only: real market data and real Jupiter quotes, simulated fills, no wallet. The bot uses its current Settings
           (score threshold, position size, stops). When time is up it stops opening trades and closes what is still open.
         </p>
-        {msg && <p className={`mt-2 text-[11px] ${msg.ok ? "text-emerald-300" : "text-red-300"}`} role="status">{msg.text}</p>}
+        {msg && <p className={`mt-2 text-[13px] ${msg.ok ? "text-up" : "text-down"}`} role="status">{msg.text}</p>}
       </Panel>
 
       {d && rep && (
         <>
           <Panel title={`Result · ${usd(d.starting_balance_usd)} for ${d.hours}h`} accent={(rep.pnl_usd ?? 0) >= 0 ? "up" : "down"}
-            right={<span className="num text-[10px] text-slate-500">{time(d.started_at)} → {time(d.ended_at ?? d.ends_at)}</span>}>
+            right={<span className="num text-[12px] text-faint">{time(d.started_at)} → {time(d.ended_at ?? d.ends_at)}</span>}>
             <div className="mb-3 h-1.5 w-full overflow-hidden rounded bg-white/5" aria-label={`${elapsedPct.toFixed(0)}% of demo time elapsed`}>
               <div className="h-full bg-cyan-400/70" style={{ width: `${elapsedPct}%` }} />
             </div>
@@ -153,23 +153,23 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
               <Stat label="Worst" value={signedUsd(m?.worst_trade?.pnl_usd)} tone="down" sub={m?.worst_trade?.symbol ?? "—"} />
               <Stat label="Fees paid" value={usd(m?.total_fees_usd)} sub={`max DD ${usd(m?.max_drawdown_realized_usd)}`} />
             </div>
-            {rep.halted && <p className="mt-2 text-[11px] text-red-300">Risk halted trading: {rep.halt_reason}</p>}
+            {rep.halted && <p className="mt-2 text-[13px] text-down">Risk halted trading: {rep.halt_reason}</p>}
             <div className="mt-3"><EquityCurve points={rep.equity_curve ?? []} /></div>
           </Panel>
 
           <div className="grid gap-3 xl:grid-cols-3">
             <Panel title="Why it did (or didn't) trade" accent="ai">
               {f && (
-                <ul className="num space-y-1.5 text-[12px] text-slate-300">
+                <ul className="num space-y-1.5 text-[12px] text-muted">
                   <li>Tokens checked by Filter: <b>{f.checked}</b></li>
-                  <li className="pl-3 text-slate-400">PASS {f.filter.PASS ?? 0} · REVIEW {f.filter.REVIEW ?? 0} · REJECT {f.filter.REJECT ?? 0}</li>
+                  <li className="pl-3 text-muted">PASS {f.filter.PASS ?? 0} · REVIEW {f.filter.REVIEW ?? 0} · REJECT {f.filter.REJECT ?? 0}</li>
                   <li>Scored by Analyst: <b>{f.scored}</b> · best score <b>{f.best_score ?? "—"}</b> (needs ≥ {f.min_score})</li>
-                  <li className="pl-3 text-slate-400">{Object.entries(f.tiers).map(([k, v]) => `${k} ${v}`).join(" · ") || "none yet"}</li>
+                  <li className="pl-3 text-muted">{Object.entries(f.tiers).map(([k, v]) => `${k} ${v}`).join(" · ") || "none yet"}</li>
                   <li>Positions opened: <b>{f.entries}</b></li>
                 </ul>
               )}
               {rep.position_sizing && (
-                <p className="mt-3 text-[11px] text-slate-500">
+                <p className="mt-3 text-[13px] text-faint">
                   Sizing: {rep.position_sizing.max_position_pct}% of equity per trade (≈ {usd((rep.equity_usd ?? 0) * rep.position_sizing.max_position_pct / 100)}),
                   max {rep.position_sizing.max_open_positions} open, max {rep.position_sizing.max_portfolio_exposure_pct}% exposure.
                 </p>
@@ -177,22 +177,22 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
             </Panel>
             <Panel title="Demo trades" className="xl:col-span-2" bodyClass="overflow-x-auto">
               {(rep.trades ?? []).length === 0 ? (
-                <p className="text-[12px] text-slate-500">No trades yet. The bot only buys when a token passes every security check, scores above the threshold and the risk rules allow it.</p>
+                <p className="text-[12px] text-faint">No trades yet. The bot only buys when a token passes every security check, scores above the threshold and the risk rules allow it.</p>
               ) : (
-                <table className="num w-full text-[11px]">
-                  <thead className="text-left text-slate-500">
+                <table className="num w-full text-[13px]">
+                  <thead className="text-left text-faint">
                     <tr><th className="py-1">Token</th><th>Opened</th><th>Closed</th><th className="text-right">Size</th><th className="text-right">P&L</th><th className="text-right">%</th><th className="pl-3">Exit</th></tr>
                   </thead>
                   <tbody>
                     {rep.trades!.map((t) => (
                       <tr key={t.id} className="border-t border-line/60">
-                        <td className="py-1 text-slate-200">{t.symbol ?? t.mint.slice(0, 6)}</td>
+                        <td className="py-1 text-bone">{t.symbol ?? t.mint.slice(0, 6)}</td>
                         <td>{time(t.opened_at)}</td>
                         <td>{t.status === "CLOSED" ? time(t.closed_at) : <span className="text-cyan-300">open</span>}</td>
                         <td className="text-right">{usd(t.cost_usd)}</td>
-                        <td className={`text-right ${(t.pnl_usd ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>{signedUsd(t.pnl_usd)}</td>
-                        <td className={`text-right ${(t.pnl_pct ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>{pct(t.pnl_pct, 1, true)}</td>
-                        <td className="pl-3 text-slate-400">{t.exit_reason ?? "—"}</td>
+                        <td className={`text-right ${(t.pnl_usd ?? 0) >= 0 ? "text-up" : "text-down"}`}>{signedUsd(t.pnl_usd)}</td>
+                        <td className={`text-right ${(t.pnl_pct ?? 0) >= 0 ? "text-up" : "text-down"}`}>{pct(t.pnl_pct, 1, true)}</td>
+                        <td className="pl-3 text-muted">{t.exit_reason ?? "—"}</td>
                       </tr>
                     ))}
                   </tbody>

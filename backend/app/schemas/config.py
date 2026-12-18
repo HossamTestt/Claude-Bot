@@ -191,6 +191,14 @@ class TradingConfig(BaseModel):
     reentry_stop_loss_extra_ta: float = Field(10.0, ge=0, le=50)  # after a stop-loss the chart score must be this much better
     reentry_max_score_drop: float = Field(10.0, ge=0, le=100)  # analyst score may not fall more than this vs previous entry
 
+    # ---- market mood (breadth of the coins the Scout sees; engine/mood.py) ----
+    mood_gate_enabled: bool = True  # COLD market → no new entries (open positions keep their exits)
+    mood_min_sample: int = Field(30, ge=5, le=1000)  # coins with a 1h change over the last 3 scans
+    mood_cold_breadth_pct: float = Field(30.0, ge=0, le=100)  # COLD when fewer than this % are up over 1h ...
+    mood_cold_median_h1_pct: float = Field(-5.0, ge=-100, le=100)  # ... and the typical coin is down at least this much
+    mood_hot_breadth_pct: float = Field(55.0, ge=0, le=100)  # HOT (display only, never sizes up)
+    mood_hot_median_h1_pct: float = Field(5.0, ge=-100, le=1000)
+
     emergency_action: EmergencyAction = EmergencyAction.CLOSE_ALL
     min_sol_reserve: float = Field(0.05, ge=0)  # live: keep for fees
 
