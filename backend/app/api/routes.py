@@ -29,7 +29,7 @@ from app.db.models import (
     Transaction,
 )
 from app.engine.portfolio import metrics_from_closed, portfolio_state, position_value
-from app.schemas.config import TradingConfig, TradingMode, strategy_params
+from app.schemas.config import PRESETS, TradingConfig, TradingMode, strategy_params
 from app.security import control_rate_limit, rate_limit, require_api_key
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key), Depends(rate_limit)])
@@ -373,6 +373,24 @@ async def get_config(req: Request) -> dict[str, Any]:
 
 class ConfigUpdate(BaseModel):
     values: dict[str, Any] = Field(..., description="partial TradingConfig; nested objects are merged")
+
+
+@router.get("/config/presets")
+async def list_presets(req: Request) -> dict[str, Any]:
+    """Presets are never applied automatically; the last one applied on request is reported."""
+    return {"presets": [{"id": k, "title": v["title"], "values": v["values"]} for k, v in PRESETS.items()],
+            "last_applied": sup(req).svc.config.runtime.get("last_preset")}
+
+
+@router.post("/config/presets/{preset_id}/apply", dependencies=control)
+async def apply_preset(req: Request, preset_id: str) -> dict[str, Any]:
+    s_ = sup(req)
+    if preset_id not in PRESETS:
+        raise HTTPException(404, detail=f"unknown preset {preset_id!r}")
+    cfg = await s_.svc.config.apply_preset(preset_id, "api_user")
+    await s_.svc.logger.log("WARNING", "SUPERVISOR", "config_preset_applied", f"Preset {preset_id} applied on request (PAPER)",
+                            {"preset": preset_id, "keys": sorted(PRESETS[preset_id]["values"].keys())})
+    return {"trading": cfg.model_dump(mode="json")}
 
 
 @router.patch("/config", dependencies=control)

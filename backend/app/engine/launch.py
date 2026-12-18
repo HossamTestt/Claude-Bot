@@ -67,6 +67,27 @@ class LaunchTracker:
                     : len(self.launches) - self.max_tracked]:
                 del self.launches[m]
 
+    def restore(self, rows: list[Any], now: datetime) -> int:
+        """Rebuild the watch list from the persistent discovery queue after a restart (snapshot and evaluation state kept)."""
+        added = 0
+        for r in rows:
+            if r.mint in self.launches:
+                continue
+            seen = r.discovered_at if r.discovered_at.tzinfo else r.discovered_at.replace(tzinfo=now.tzinfo)
+            snap_at = r.snapshot_at if (r.snapshot_at is None or r.snapshot_at.tzinfo) else r.snapshot_at.replace(tzinfo=now.tzinfo)
+            ev_at = r.last_eval_at if (r.last_eval_at is None or r.last_eval_at.tzinfo) else r.last_eval_at.replace(tzinfo=now.tzinfo)
+            self.launches[r.mint] = TrackedLaunch(mint=r.mint, symbol=r.symbol, name=r.name, creator_hint=r.creator, seen_at=seen,
+                                                  snapshot_price_sol=r.snapshot_price_sol, snapshot_at=snap_at, last_eval_at=ev_at,
+                                                  evaluations=r.evaluations or 0, attempts=r.attempts or 0)
+            added += 1
+        return added
+
+    def state(self) -> list[dict[str, Any]]:
+        """What the discovery queue stores for each tracked launch."""
+        return [{"mint": t.mint, "snapshot_price_sol": t.snapshot_price_sol, "snapshot_at": t.snapshot_at, "last_eval_at": t.last_eval_at,
+                 "evaluations": t.evaluations, "attempts": t.attempts, "done": t.done, "note": "; ".join(t.notes[-3:]) or None}
+                for t in self.launches.values() if not t.pinned]
+
     def sync_pinned(self, picked: dict[str, str | None], now: datetime) -> None:
         """Coins you picked to scalp are tracked whatever their age (never pruned) until the pick expires or is removed."""
         for mint, symbol in picked.items():

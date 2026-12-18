@@ -89,8 +89,7 @@ async def test_rug_signs_are_refused(supervisor, market, db, bad, why):
 
 
 @pytest.mark.asyncio
-async def test_off_by_default_and_old_pairs_are_not_new_pools(supervisor, market, db):
-    assert SnipeProfile.NEW_POOL not in TradingConfig().snipe_profiles
+async def test_switched_off_the_new_pool_feed_is_not_queried(supervisor, market, db):
     await supervisor.svc.config.update_trading({"strategy": "SNIPE", "snipe_profiles": ["PUMP_FUN_EARLY_LAUNCH"]}, "test")
     market.add(fresh_pool())
     assert (await supervisor.scan_cycle())["entries"] == 0
@@ -116,3 +115,30 @@ def test_classification_and_exit_params():
     assert new_pool_entry_signal(cand("raydium", 5), cfg)[0]
     sp = strategy_params(cfg, "SNIPE", SnipeProfile.NEW_POOL)
     assert (sp["take_profit_pct"], sp["stop_loss_pct"], sp["max_hold_minutes"]) == (25.0, 12.0, 10.0)
+
+
+def test_all_four_profiles_enabled_together_each_owns_its_tokens():
+    """Phase 2: the four SNIPE profiles run side by side; each candidate is routed to exactly one profile with its own exits."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.schemas.agents import MarketData
+
+    cfg = TradingConfig(strategy="SNIPE")
+    assert {p.value for p in cfg.snipe_profiles} == {"PUMP_FUN_EARLY_LAUNCH", "PUMPSWAP_DEX", "NEW_POOL", "DEX_SCALPING"}
+    now = datetime.now(UTC)
+
+    def cand(dex: str, minutes: float, source: str = "dexscreener") -> Candidate:
+        md = MarketData(source="t", fetched_at=now, price_usd=1.0, pair_created_at=now - timedelta(minutes=minutes), dex_id=dex)
+        return Candidate(mint="m", market=md, discovery_source=source)
+
+    assert classify_dex_profile(cand("pumpfun", 3), cfg)[0] is None  # bonding curve: the on-chain launch pipeline owns it
+    assert classify_dex_profile(cand("meteora", 5), cfg)[0] == SnipeProfile.NEW_POOL
+    assert classify_dex_profile(cand("pumpswap", 120, "pumpportal_migrate"), cfg)[0] == SnipeProfile.PUMPSWAP_DEX
+    assert classify_dex_profile(cand("raydium", 600), cfg)[0] == SnipeProfile.DEX_SCALPING
+    exits = {p: strategy_params(cfg, "SNIPE", p) for p in SnipeProfile}
+    assert exits[SnipeProfile.NEW_POOL]["take_profit_pct"] == cfg.new_pool_take_profit_pct
+    assert exits[SnipeProfile.DEX_SCALPING]["take_profit_pct"] == cfg.take_profit_pct
+    assert exits[SnipeProfile.PUMPSWAP_DEX]["take_profit_pct"] == cfg.snipe_take_profit_pct
+    assert exits[SnipeProfile.PUMP_FUN_EARLY_LAUNCH]["min_liquidity_usd"] == 0.0
+    # one shared SNIPE budget on top: open positions / exposure are global across the profiles
+    assert len({e["max_open_positions"] for e in exits.values()}) == 1 and len({e["max_exposure_pct"] for e in exits.values()}) == 1

@@ -133,9 +133,10 @@ def parse_chat_ids(raw: str) -> set[int]:
 
 class TelegramBot:
     def __init__(self, token: str, allowed_chat_ids: set[int], supervisor: Supervisor, health: IntegrationHealth | None = None,
-                 transport: httpx.AsyncBaseTransport | None = None, poll_timeout: int = 25) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, poll_timeout: int = 25, allowed_user_ids: set[int] | None = None) -> None:
         self._token = token
         self.allowed = allowed_chat_ids
+        self.allowed_users = allowed_user_ids or set()
         self.sup = supervisor
         self.health = health
         self.poll_timeout = poll_timeout
@@ -145,6 +146,13 @@ class TelegramBot:
         self._tasks: list[asyncio.Task] = []
         self.bot_username: str | None = None
         self.analyses: dict[str, Any] = {}  # short mint key -> manual.Analysis (for the buy buttons)
+
+    def authorized(self, chat_id: int, user_id: int | None) -> bool:
+        """The chat must be allowed AND the sender must be its owner (private chat: user id == chat id) or an allowed user.
+        In a group chat every member could otherwise press the buttons, so groups need TELEGRAM_ALLOWED_USER_IDS."""
+        if chat_id not in self.allowed or not user_id:
+            return False
+        return user_id == chat_id or user_id in self.allowed_users
 
     # ------------------------------------------------------------------ plumbing
     def _clean(self, msg: str) -> str:
@@ -265,9 +273,10 @@ class TelegramBot:
         if "callback_query" in u:
             cq = u["callback_query"]
             chat_id = int(((cq.get("message") or {}).get("chat") or {}).get("id", 0))
+            user_id = int((cq.get("from") or {}).get("id", 0) or 0)
             with contextlib.suppress(Exception):
                 await self.call("answerCallbackQuery", {"callback_query_id": cq["id"]})
-            if chat_id not in self.allowed:
+            if not self.authorized(chat_id, user_id):
                 return
             data = str(cq.get("data") or "")
             cmd, *args = data.split(":")
@@ -281,6 +290,9 @@ class TelegramBot:
         text = (msg.get("text") or "").strip()
         if not chat_id or not text:
             return
+        user_id = int((msg.get("from") or {}).get("id", 0) or 0)
+        if chat_id in self.allowed and not self.authorized(chat_id, user_id):
+            return  # an allowed group, but this member may not control the bot
         if chat_id not in self.allowed:
             await self.send(chat_id, f"Chat ID بتاعك: <code>{chat_id}</code>\n"
                                      "ضيفه في <code>TELEGRAM_ALLOWED_CHAT_IDS</code> في ملف <code>backend/.env</code> وأعد تشغيل البوت.")

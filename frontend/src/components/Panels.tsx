@@ -399,6 +399,15 @@ export function PerformancePanel({ d }: { d: Dashboard | null }) {
           </div>
           <EquityCurve points={d?.equity_curve ?? []} />
           <p className="text-[12px] text-faint">Paper-trading results do not predict live profitability.</p>
+          {d?.status.paper_model && (
+            <p className="text-[12px] text-faint" data-testid="paper-model">
+              How paper fills are simulated: {d.status.paper_model.quote_source}; then {d.status.paper_model.extra_slippage_bps} bps extra
+              slippage and {(d.status.paper_model.network_fee_lamports / 1e9).toFixed(6)} SOL fees per swap
+              {d.status.paper_model.execution_delay_ms > 0 ? `, re-quoted after ${d.status.paper_model.execution_delay_ms} ms (worse quote kept)` : ", no execution delay"}
+              {d.status.paper_model.swap_failure_pct > 0 ? `, ${d.status.paper_model.swap_failure_pct}% of swaps fail` : ""}. Entries above{" "}
+              {d.status.paper_model.max_price_impact_pct}% price impact are refused. Partial fills: {d.status.paper_model.partial_fills}.
+            </p>
+          )}
         </div>
       )}
     </Panel>

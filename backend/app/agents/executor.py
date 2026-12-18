@@ -60,7 +60,7 @@ class ExecutorAgent(BaseAgent):
                 order_id = await self._create_order(
                     key, proposal_id=proposal_id, position_id=position_id, token_id=token_id, side=side, mode=broker.mode,
                     input_mint=in_mint, output_mint=out_mint, in_amount_raw=str(qty_raw or 0), slippage_bps=cfg.max_slippage_bps,
-                    notional_usd=size_usd,
+                    notional_usd=size_usd, mid_price_usd=mid_price,
                 )
             except DuplicateOrder:
                 return None, Fill(ok=False, side=side, error="duplicate order (idempotency key already used)", extra={"duplicate": True})

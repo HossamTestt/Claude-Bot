@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # --- optional Telegram control & alerts bot ---
     telegram_bot_token: SecretStr = SecretStr("")
     telegram_allowed_chat_ids: str = ""  # comma-separated; only these chats may use the bot
+    # In a GROUP chat only these Telegram user ids may act (empty = groups cannot control the bot). Private chats: the
+    # chat id is the user id, so TELEGRAM_ALLOWED_CHAT_IDS alone is enough.
+    telegram_allowed_user_ids: str = ""
 
     # --- optional AI advisory ---
     ai_advisor_enabled: bool = False

@@ -126,3 +126,29 @@ def test_circuit_breaker_detection():
     rm = RiskManager()
     assert rm.check_circuit_breakers(pf(equity_usd=9_000, day_start_equity_usd=10_000), CFG)
     assert rm.check_circuit_breakers(pf(), CFG) is None
+
+
+def test_each_profile_has_its_own_budget_inside_the_global_snipe_limit():
+    from app.schemas.agents import AnalysisReport
+
+    cfg = TradingConfig(strategy="SNIPE", snipe_max_open_positions=3, snipe_max_exposure_pct=10, snipe_position_pct=2,
+                        snipe_max_position_usd=50, snipe_profile_max_open={"DEX_SCALPING": 1},
+                        snipe_profile_max_exposure_pct={"NEW_POOL": 1.0})
+    risk = RiskManager()
+    cand = make_candidate()
+    sec = SEC
+    ana = AnalysisReport.model_construct(score=90, tier="OPPORTUNITY", confidence=0.9)
+
+    def pf(**kw):
+        return PortfolioState(equity_usd=1000, cash_usd=900, exposure_usd=20, open_positions=1, day_start_equity_usd=1000,
+                              trades_today=0, consecutive_losses=0, **kw)
+
+    full = risk.approve_entry(cand, sec, ana, pf(profile_open={"DEX_SCALPING": 1}), cfg, profile="DEX_SCALPING", entry_issues=[])
+    assert full.status == "REJECTED" and any("DEX_SCALPING" in r for r in full.reasons)
+    other = risk.approve_entry(cand, sec, ana, pf(profile_open={"DEX_SCALPING": 1}), cfg, profile="PUMPSWAP_DEX", entry_issues=[])
+    assert other.status == "APPROVED", other.reasons  # another profile still has its own slot
+    small = risk.approve_entry(cand, sec, ana, pf(profile_exposure_usd={"NEW_POOL": 4.0}), cfg, profile="NEW_POOL", entry_issues=[])
+    assert small.status == "APPROVED" and small.size_usd <= 6.0  # 1% of $1000 minus the $4 already in NEW_POOL
+    import pytest
+    with pytest.raises(ValueError):
+        TradingConfig(snipe_profile_max_open={"BOGUS": 1})

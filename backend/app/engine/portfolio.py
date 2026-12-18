@@ -116,6 +116,12 @@ async def portfolio_state(
         ds_hist = ds
     opens = await open_positions(s, mode)
     exposure = sum(position_value(p) for p in opens)
+    profile_open: dict[str, int] = {}
+    profile_exposure: dict[str, float] = {}
+    for p in opens:
+        if p.profile:
+            profile_open[p.profile] = profile_open.get(p.profile, 0) + 1
+            profile_exposure[p.profile] = profile_exposure.get(p.profile, 0.0) + position_value(p)
     unrealized = sum(position_value(p) - p.cost_usd for p in opens)
     equity = cash_usd + exposure
     closed_today = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED", Position.closed_at >= ds_hist))).scalars())
@@ -160,6 +166,7 @@ async def portfolio_state(
         day_start_equity_usd=day_start_equity, trades_today=int(trades_today),
         # after you resume trading, the loss streak restarts (otherwise old losses would halt it again at once)
         consecutive_losses=consecutive_losses([p for p in recent_closed if streak_since is None or (p.closed_at and _aware(p.closed_at) >= streak_since)]), held_mints={p.token.mint for p in opens}, cooldown_mints=cooldown,
+        profile_open=profile_open, profile_exposure_usd=profile_exposure,
     )
     extra = {"unrealized_pnl_usd": unrealized, "realized_today_usd": realized_today}
     return pf, extra

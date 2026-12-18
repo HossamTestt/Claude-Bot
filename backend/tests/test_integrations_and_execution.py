@@ -210,3 +210,142 @@ async def test_live_buy_insufficient_balance():
     lb = LiveBroker(None, _FakeRpc(1000, 1000), WalletSigner(me))  # type: ignore[arg-type]
     f = await lb.buy(GOOD, 6, 100.0, 0.001, 150.0, CFG)
     assert not f.ok and "insufficient SOL" in f.error
+
+
+# ---------------------------------------------------------------- Phase 2: instruction / quote validation before signing
+def test_swap_message_with_a_foreign_program_or_second_signer_is_refused():
+    from solders.instruction import AccountMeta, Instruction
+    from solders.pubkey import Pubkey
+
+    from app.engine.brokers import validate_swap_message
+
+    me = Keypair()
+    evil = Instruction(Pubkey.new_unique(), b"\x01", [AccountMeta(me.pubkey(), True, True)])
+    msg = MessageV0.try_compile(me.pubkey(), [evil], [], Hash.default())
+    with pytest.raises(RuntimeError, match="allowlist"):
+        validate_swap_message(VersionedTransaction.populate(msg, [Signature.default()]), str(me.pubkey()))
+    other = Keypair()
+    two = transfer(TransferParams(from_pubkey=other.pubkey(), to_pubkey=me.pubkey(), lamports=1))
+    msg2 = MessageV0.try_compile(me.pubkey(), [two], [], Hash.default())
+    with pytest.raises(RuntimeError, match="signers"):
+        validate_swap_message(VersionedTransaction.populate(msg2, [Signature.default(), Signature.default()]), str(me.pubkey()))
+    ok = MessageV0.try_compile(me.pubkey(), [transfer(TransferParams(from_pubkey=me.pubkey(), to_pubkey=other.pubkey(), lamports=1))],
+                               [], Hash.default())
+    validate_swap_message(VersionedTransaction.populate(ok, [Signature.default()]), str(me.pubkey()))  # system transfer: allowed
+
+
+@pytest.mark.parametrize("patch,why", [
+    ({"outputMint": "Other111111111111111111111111111111111111111"}, "expected"),
+    ({"inAmount": "999"}, "requested"),
+    ({"slippageBps": 5000}, "slippage"),
+    ({"otherAmountThreshold": "1"}, "slippage bound"),
+    ({"otherAmountThreshold": None}, "minimum output"),
+])
+def test_quote_must_match_the_requested_swap(patch, why):
+    from app.engine.brokers import validate_quote
+
+    sol = "So11111111111111111111111111111111111111112"
+    q = {"inputMint": sol, "outputMint": GOOD, "inAmount": "1000", "outAmount": "50000", "otherAmountThreshold": "49000", "slippageBps": 300}
+    assert validate_quote(q, sol, GOOD, 1000, 300) == 49000
+    with pytest.raises(RuntimeError, match=why):
+        validate_quote({**q, **patch}, sol, GOOD, 1000, 300)
+
+
+@pytest.mark.asyncio
+async def test_unknown_exit_outcome_never_triggers_a_second_sell_and_is_resolved_from_the_signature(supervisor, market, db):
+    """Scenario I: the token crashes while an exit is pending (sell sent, not confirmed)."""
+    from sqlalchemy import select
+
+    from app.db.models import Order, Position, Transaction
+
+    market.add(FakeToken(GOOD, "GOOD"))
+    await supervisor.scan_cycle()
+    async with db.session() as s:
+        pos = (await s.execute(select(Position))).scalars().first()
+    assert pos is not None and pos.status == "OPEN"
+    calls = []
+
+    class PendingBroker:
+        mode = "LIVE"  # a live sell whose confirmation timed out (paper orders are atomic and never stay unknown)
+
+        async def sell(self, *a, **k):
+            calls.append(1)
+            return Fill(ok=False, side="SELL", error="confirmation timeout", tx_status="SUBMITTED", signature="SIGPENDING",
+                        last_valid_block_height=100)
+
+    supervisor.broker_for = lambda mode: PendingBroker()  # type: ignore[method-assign]
+    assert await supervisor.close_position(pos.id, "STOP_LOSS", price=0.0001) is False
+    assert await supervisor.close_position(pos.id, "STOP_LOSS", price=0.0001) is False  # still CLOSING: no second sell
+    assert len(calls) == 1
+    async with db.session() as s:
+        assert (await s.get(Position, pos.id)).status == "CLOSING"
+    await supervisor.reconcile()  # a restart must not reopen it either (sell outcome unknown)
+    async with db.session() as s:
+        assert (await s.get(Position, pos.id)).status == "CLOSING"
+
+    class Rpc:
+        async def signature_status(self, sig):
+            return None
+
+        async def get_block_height(self):
+            return 101  # past lastValidBlockHeight: the sell can no longer land
+
+    class LB:
+        pass
+
+    supervisor.svc.rpc = Rpc()  # type: ignore[assignment]
+    supervisor.live_broker = LB()  # type: ignore[assignment]
+    res = await supervisor.resolve_pending_exits()
+    assert res["reopened"] == 1
+    async with db.session() as s:
+        assert (await s.get(Position, pos.id)).status == "OPEN"
+        o = (await s.execute(select(Order).where(Order.position_id == pos.id, Order.side == "SELL"))).scalars().first()
+        assert o.status == "FAILED"
+        assert (await s.execute(select(Transaction).where(Transaction.order_id == o.id))).scalars().first().status == "EXPIRED"
+
+
+# ---------------------------------------------------------------- Phase 2: paper realism
+class _QuoteSeq:
+    def __init__(self, outs):
+        self.outs, self.calls = list(outs), 0
+
+    async def quote(self, a, b, amount, slip):
+        self.calls += 1
+        out = self.outs.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return {"inputMint": a, "outputMint": b, "inAmount": str(amount), "outAmount": str(out), "otherAmountThreshold": str(out), "slippageBps": slip}
+
+
+@pytest.mark.asyncio
+async def test_paper_delay_uses_the_worse_requote_and_records_both_prices():
+    cfg = CFG.model_copy(update={"paper_execution_delay_ms": 1, "paper_extra_slippage_bps": 0})
+    jup = _QuoteSeq([10_000_000, 9_800_000])  # the price moved 2% against us while "landing"
+    f = await PaperBroker(jup).buy(GOOD, 6, 1.5, 0.15, 150.0, cfg)  # $1.5 at a displayed $0.15 = 10 tokens ideal
+    assert f.ok and jup.calls == 2 and f.filled_out_raw == 9_800_000
+    assert f.fill_price_usd > 0.15 and f.slippage_cost_usd > 0  # executable price worse than the theoretical one
+
+
+@pytest.mark.asyncio
+async def test_paper_exit_without_a_route_fails_and_is_retried_and_failures_can_be_simulated():
+    import random as _r
+
+    f = await PaperBroker(_QuoteSeq([RuntimeError("no route")])).sell(GOOD, 6, 1000, 0.1, 150.0, CFG)
+    assert not f.ok and f.retryable and "no route" in f.error  # liquidity gone: no idealised fill at the displayed price
+    always = CFG.model_copy(update={"paper_swap_failure_pct": 50})
+    br = PaperBroker(_QuoteSeq([]), rng=_r.Random(1))
+    results = [await br.sell(GOOD, 6, 1000, 0.1, 150.0, always) for _ in range(6)]
+    assert any("simulated swap failure" in (r.error or "") for r in results)
+
+
+@pytest.mark.asyncio
+async def test_order_records_the_theoretical_price_next_to_the_fill(supervisor, market, db):
+    from sqlalchemy import select
+
+    from app.db.models import Order
+
+    market.add(FakeToken(GOOD, "GOOD"))
+    await supervisor.scan_cycle()
+    async with db.session() as s:
+        o = (await s.execute(select(Order).where(Order.side == "BUY"))).scalars().first()
+    assert o is not None and o.mid_price_usd and o.fill_price_usd and o.mid_price_usd != o.fill_price_usd

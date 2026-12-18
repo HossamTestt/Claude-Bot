@@ -1,20 +1,28 @@
-"""Persisted runtime configuration (DB-backed, validated)."""
+"""Persisted runtime configuration (DB-backed, validated).
+
+Rules (Phase 2):
+- A saved configuration is never overwritten by a preset at start-up. New settings added by an upgrade get their
+  default value (deep merge over the defaults); settings that no longer exist are dropped.
+- Changes an upgrade must make to saved values go through CONFIG_MIGRATIONS: numbered, applied once, recorded in
+  runtime["config_migrations"] and in the audit log, and written so that a value the user chose is left alone.
+- Presets are applied only on request (apply_preset), always in PAPER mode.
+"""
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from app.db.models import ConfigEntry
 from app.db.session import Database
 from app.schemas.config import (
-    PAPER_TEST_PRESET,
-    PAPER_TEST_PRESET_2,
-    PAPER_TEST_PRESET_2_ID,
-    PAPER_TEST_PRESET_3,
-    PAPER_TEST_PRESET_3_ID,
-    PAPER_TEST_PRESET_4,
-    PAPER_TEST_PRESET_4_ID,
-    PAPER_TEST_PRESET_ID,
+    ALL_SNIPE_PROFILES,
+    CONFIG_VERSION,
+    LEGACY_PRESET_MARKERS,
+    PHASE2_REFERENCE,
+    PRESET_WRITTEN_PROFILE_LISTS,
+    PRESETS,
     TradingConfig,
     TradingMode,
 )
@@ -43,43 +51,80 @@ def _known_fields(values: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# ---------------------------------------------------------------- explicit, versioned migrations of SAVED settings
+def _m1_restore_profiles(values: dict[str, Any], updated_by: str) -> str | None:
+    """An older automatic preset replaced the profile list with Pump.fun-only (+ NEW_POOL), switching off PUMPSWAP_DEX and
+    DEX_SCALPING. Restore all four ONLY if the list is still what the preset wrote and the settings were not edited since."""
+    cur = [str(p) for p in values.get("snipe_profiles") or []]
+    if updated_by.startswith("preset:") and cur in PRESET_WRITTEN_PROFILE_LISTS:
+        values["snipe_profiles"] = list(ALL_SNIPE_PROFILES)
+        return f"snipe_profiles {cur} (written by an automatic preset, never edited) -> {ALL_SNIPE_PROFILES}"
+    return None
+
+
+CONFIG_MIGRATIONS: list[tuple[int, str, Callable[[dict[str, Any], str], str | None]]] = [
+    (1, "restore-snipe-profiles", _m1_restore_profiles),
+]
+
+
 class ConfigStore:
     def __init__(self, db: Database) -> None:
         self.db = db
         self.trading = TradingConfig()
         self.runtime: dict[str, Any] = {"halted": False, "halt_reason": None, "live_authorized": False}
+        self.migration_log: list[str] = []  # what load() changed, for the audit log
 
     async def load(self) -> None:
+        self.migration_log = []
         async with self.db.session() as s:
             t = await s.get(ConfigEntry, TRADING_KEY)
             r = await s.get(ConfigEntry, RUNTIME_KEY)
-            if t is not None:
-                # merge stored values over current defaults (tolerates new fields after upgrades)
-                merged = _known_fields(deep_merge(TradingConfig().model_dump(mode="json"), t.value))
-                try:
-                    self.trading = TradingConfig.model_validate(merged)
-                except Exception:
-                    self.trading = TradingConfig()
-            else:
-                s.add(ConfigEntry(key=TRADING_KEY, value=self.trading.model_dump(mode="json"), updated_by="system"))
             if r is not None:
                 self.runtime.update(r.value)
+            if t is None:
+                # new installation: start from the reference paper settings (nothing saved yet, so nothing is overwritten)
+                self.trading = TradingConfig.model_validate(deep_merge(TradingConfig().model_dump(mode="json"), PHASE2_REFERENCE))
+                self.trading = self.trading.model_copy(update={"mode": TradingMode.PAPER})
+                s.add(ConfigEntry(key=TRADING_KEY, value=self.trading.model_dump(mode="json"), updated_by="system:new-install"))
+                self.runtime["config_version"] = CONFIG_VERSION
             else:
-                s.add(ConfigEntry(key=RUNTIME_KEY, value=self.runtime, updated_by="system"))
-            steps = [("preset_applied", PAPER_TEST_PRESET_ID, PAPER_TEST_PRESET), ("preset2_applied", PAPER_TEST_PRESET_2_ID, PAPER_TEST_PRESET_2),
-                     ("preset3_applied", PAPER_TEST_PRESET_3_ID, PAPER_TEST_PRESET_3), ("preset4_applied", PAPER_TEST_PRESET_4_ID, PAPER_TEST_PRESET_4)]
-            todo = [x for x in steps if self.runtime.get(x[0]) != x[1]]
-            if todo:
-                # one-time: move an existing installation onto the agreed paper-test values (never enables LIVE)
-                for key, pid, values in todo:
-                    self.trading = TradingConfig.model_validate(deep_merge(self.trading.model_dump(mode="json"), values))
-                    self.runtime[key] = pid
-                trow = t or await s.get(ConfigEntry, TRADING_KEY)
-                if trow is not None:
-                    trow.value, trow.updated_by = self.trading.model_dump(mode="json"), f"preset:{todo[-1][1]}"
-                rrow = r or await s.get(ConfigEntry, RUNTIME_KEY)
-                if rrow is not None:
-                    rrow.value = dict(self.runtime)
+                # merge stored values over current defaults (tolerates new fields after upgrades)
+                values = _known_fields(deep_merge(TradingConfig().model_dump(mode="json"), t.value))
+                done = int(self.runtime.get("config_version") or 0)
+                applied = list(self.runtime.get("config_migrations") or [])
+                for version, name, fn in CONFIG_MIGRATIONS:
+                    if version <= done:
+                        continue
+                    change = fn(values, t.updated_by or "")
+                    applied.append({"version": version, "name": name, "at": datetime.now(UTC).isoformat(), "change": change})
+                    if change:
+                        self.migration_log.append(f"config migration {version} ({name}): {change}")
+                try:
+                    self.trading = TradingConfig.model_validate(values)
+                except Exception as e:  # never silently reset: keep the defaults in memory, leave the saved row untouched
+                    self.trading = TradingConfig()
+                    self.migration_log.append(f"saved settings invalid ({type(e).__name__}); running on defaults, saved row kept")
+                else:
+                    if any(a.get("change") for a in applied[len(self.runtime.get("config_migrations") or []):]):
+                        t.value, t.updated_by = self.trading.model_dump(mode="json"), f"migration:{CONFIG_VERSION}"
+                self.runtime["config_version"] = max(done, CONFIG_VERSION)
+                self.runtime["config_migrations"] = applied[-20:]
+            # automatic presets are retired: mark them so no older code path would ever apply them again
+            for key, pid in LEGACY_PRESET_MARKERS.items():
+                self.runtime.setdefault(key, f"{pid}:retired")
+            if r is None:
+                s.add(ConfigEntry(key=RUNTIME_KEY, value=dict(self.runtime), updated_by="system"))
+            else:
+                r.value = dict(self.runtime)
+
+    async def apply_preset(self, preset_id: str, by: str) -> TradingConfig:
+        """Apply a preset on request. Always PAPER; LIVE can only be enabled through the live-authorization endpoint."""
+        if preset_id not in PRESETS:
+            raise KeyError(preset_id)
+        values = {**PRESETS[preset_id]["values"], "mode": TradingMode.PAPER.value}
+        cfg = await self.update_trading(values, f"{by}:preset:{preset_id}")
+        await self.set_runtime(last_preset={"id": preset_id, "by": by, "at": datetime.now(UTC).isoformat()})
+        return cfg
 
     async def update_trading(self, patch: dict[str, Any], by: str, allow_live: bool = False) -> TradingConfig:
         if not allow_live and patch.get("mode") == TradingMode.LIVE.value:

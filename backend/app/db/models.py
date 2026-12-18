@@ -178,6 +178,8 @@ class Order(Base, TimestampMixin):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text)
     quote: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # theoretical price shown by the market data at decision time (vs fill_price_usd = executable/simulated fill price)
+    mid_price_usd: Mapped[float | None] = mapped_column(Float)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -310,3 +312,37 @@ class FundTransfer(Base, TimestampMixin):
     actor: Mapped[str | None] = mapped_column(String(32))
     error: Mapped[str | None] = mapped_column(Text)
     block_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DiscoveredToken(Base):
+    """Persistent discovery queue: every token any source reported, deduplicated by mint, kept across restarts.
+
+    status: PENDING (seen, not evaluated) | TRACKING (launch being observed) | EVALUATED | DONE (bought or rejected for good)
+            | EXPIRED (too old for its profile)."""
+    __tablename__ = "discovery_queue"
+    __table_args__ = (UniqueConstraint("mint", name="uq_discovery_queue_mint"), Index("ix_discovery_queue_status_seen", "status", "discovered_at"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mint: Mapped[str] = mapped_column(String(64))
+    symbol: Mapped[str | None] = mapped_column(String(64))
+    name: Mapped[str | None] = mapped_column(String(128))
+    source: Mapped[str] = mapped_column(String(32))  # first source that reported it
+    sources: Mapped[list[Any]] = mapped_column(JSON, default=list)  # every source that reported it
+    pool_address: Mapped[str | None] = mapped_column(String(64))
+    dex_id: Mapped[str | None] = mapped_column(String(32))
+    discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    pair_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bonding_status: Mapped[str | None] = mapped_column(String(16))  # CURVE | COMPLETE | None (not a Pump.fun token / unknown)
+    graduated: Mapped[bool] = mapped_column(Boolean, default=False)
+    creator: Mapped[str | None] = mapped_column(String(64))
+    price_usd: Mapped[float | None] = mapped_column(Float)
+    liquidity_usd: Mapped[float | None] = mapped_column(Float)
+    volume_h1_usd: Mapped[float | None] = mapped_column(Float)
+    txns_h1: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default="PENDING")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    snapshot_price_sol: Mapped[float | None] = mapped_column(Float)
+    snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_eval_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    evaluations: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str | None] = mapped_column(Text)

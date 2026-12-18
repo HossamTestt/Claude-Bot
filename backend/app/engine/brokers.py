@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import random
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -23,6 +24,51 @@ log = logging.getLogger(__name__)
 
 # Upper bound for SOL the wallet may lose on top of the swap input (fees + ATA rent).
 ATA_RENT_BUFFER_LAMPORTS = 2_100_000
+
+# Programs a Jupiter swap transaction may call at the TOP level. DEX programs (Raydium, Meteora, PumpSwap...) are only
+# reached through Jupiter's CPI. In a v0 message a program id is always a static account key (never loaded from a lookup
+# table), so this check sees every top-level program. Anything else -> refuse to sign.
+ALLOWED_TOP_LEVEL_PROGRAMS = {
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",  # Jupiter Aggregator v6
+    "ComputeBudget111111111111111111111111111111",  # compute unit limit / priority fee
+    "11111111111111111111111111111111",  # System (wSOL account funding)
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",  # SPL Token (wrap/close wSOL)
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",  # Token-2022
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",  # Associated Token Account (create the output account)
+}
+
+
+def validate_swap_message(tx: VersionedTransaction, wallet: str) -> None:
+    """Structural checks on an unsigned swap transaction before we sign it (raises on anything unexpected)."""
+    msg = tx.message
+    keys = [str(k) for k in msg.account_keys]
+    if not keys or keys[0] != wallet:
+        raise RuntimeError("SAFETY: transaction fee payer is not the trading wallet — refusing to sign")
+    if msg.header.num_required_signatures != 1:
+        raise RuntimeError(f"SAFETY: transaction needs {msg.header.num_required_signatures} signers (only our wallet may sign)")
+    for ix in msg.instructions:
+        idx = ix.program_id_index
+        prog = keys[idx] if idx < len(keys) else None
+        if prog not in ALLOWED_TOP_LEVEL_PROGRAMS:
+            raise RuntimeError(f"SAFETY: instruction calls program {prog} which is not on the swap allowlist — refusing to sign")
+
+
+def validate_quote(q: dict[str, Any], in_mint: str, out_mint: str, in_amount: int, max_slippage_bps: int) -> int:
+    """The quote must be exactly the swap we asked for. Returns the minimum acceptable output (raw units)."""
+    if q.get("inputMint") != in_mint or q.get("outputMint") != out_mint:
+        raise RuntimeError(f"SAFETY: quote is {q.get('inputMint')} -> {q.get('outputMint')}, expected {in_mint} -> {out_mint}")
+    if int(q.get("inAmount") or -1) != int(in_amount):
+        raise RuntimeError(f"SAFETY: quote input {q.get('inAmount')} != requested {in_amount}")
+    slip = int(q.get("slippageBps") if q.get("slippageBps") is not None else 10_001)
+    if slip > max_slippage_bps:
+        raise RuntimeError(f"SAFETY: quote slippage {slip} bps > allowed {max_slippage_bps}")
+    out_amt = int(q.get("outAmount") or 0)
+    min_out = int(q.get("otherAmountThreshold") or 0)
+    if out_amt <= 0 or min_out <= 0:
+        raise RuntimeError("SAFETY: quote has no output / no minimum output")
+    if min_out < out_amt * (10_000 - max_slippage_bps) // 10_000:
+        raise RuntimeError(f"SAFETY: minimum output {min_out} is below the slippage bound of {out_amt} at {max_slippage_bps} bps")
+    return min_out
 
 
 @dataclass
@@ -65,13 +111,32 @@ def impact_vs_mid(paid_usd: float, tokens: float, mid: float | None) -> float | 
 class PaperBroker:
     mode = "PAPER"
 
-    def __init__(self, jupiter: JupiterClient) -> None:
+    def __init__(self, jupiter: JupiterClient, rng: random.Random | None = None) -> None:
         self.jupiter = jupiter
+        self.rng = rng or random.Random()
+
+    async def _quote(self, in_mint: str, out_mint: str, amount: int, cfg: TradingConfig) -> dict[str, Any]:
+        """Executable quote; with an execution delay, quoted again after it and the worse output is kept."""
+        q = await self.jupiter.quote(in_mint, out_mint, amount, cfg.max_slippage_bps)
+        if cfg.paper_execution_delay_ms > 0:
+            await asyncio.sleep(cfg.paper_execution_delay_ms / 1000)
+            try:
+                q2 = await self.jupiter.quote(in_mint, out_mint, amount, cfg.max_slippage_bps)
+            except Exception:  # noqa: BLE001 - the route vanished during the delay: treat as a failed swap
+                raise RuntimeError("route unavailable after the execution delay") from None
+            if int(q2.get("outAmount") or 0) < int(q.get("outAmount") or 0):
+                q = q2
+        return q
+
+    def _dropped(self, cfg: TradingConfig) -> bool:
+        return cfg.paper_swap_failure_pct > 0 and self.rng.random() * 100 < cfg.paper_swap_failure_pct
 
     async def buy(self, mint: str, decimals: int, size_usd: float, mid_price: float, sol_price: float, cfg: TradingConfig) -> Fill:
         lamports = int(size_usd / sol_price * LAMPORTS_PER_SOL)
+        if self._dropped(cfg):
+            return Fill(ok=False, side="BUY", in_amount_raw=lamports, error="simulated swap failure (paper_swap_failure_pct)", retryable=True)
         try:
-            q = await self.jupiter.quote(SOL_MINT, mint, lamports, cfg.max_slippage_bps)
+            q = await self._quote(SOL_MINT, mint, lamports, cfg)
         except Exception as e:
             return Fill(ok=False, side="BUY", in_amount_raw=lamports, error=f"quote failed: {e}", retryable=True)
         out_raw = int(q["outAmount"])
@@ -92,11 +157,15 @@ class PaperBroker:
         )
 
     async def sell(self, mint: str, decimals: int, qty_raw: int, mid_price: float | None, sol_price: float, cfg: TradingConfig) -> Fill:
+        if self._dropped(cfg):
+            return Fill(ok=False, side="SELL", in_amount_raw=qty_raw, error="simulated swap failure (paper_swap_failure_pct)", retryable=True)
         try:
-            q = await self.jupiter.quote(mint, SOL_MINT, qty_raw, cfg.max_slippage_bps)
-        except Exception as e:
+            q = await self._quote(mint, SOL_MINT, qty_raw, cfg)
+        except Exception as e:  # no route = the exit is not executable right now (liquidity gone): retried next cycle
             return Fill(ok=False, side="SELL", in_amount_raw=qty_raw, error=f"quote failed: {e}", retryable=True)
         out_raw = int(q["outAmount"])
+        if out_raw <= 0:
+            return Fill(ok=False, side="SELL", in_amount_raw=qty_raw, quote=_slim(q), error="no executable output for this size", retryable=True)
         filled = int(out_raw * (1 - cfg.paper_extra_slippage_bps / 10_000))
         gross_usd = filled / LAMPORTS_PER_SOL * sol_price
         tokens = qty_raw / 10**decimals
@@ -145,9 +214,7 @@ class LiveBroker:
         if swap.get("simulationError"):
             raise RuntimeError(f"Jupiter simulation error: {swap['simulationError']}")
         tx = VersionedTransaction.from_bytes(base64.b64decode(swap["swapTransaction"]))
-        keys = tx.message.account_keys
-        if not keys or str(keys[0]) != self.wallet:
-            raise RuntimeError("SAFETY: transaction fee payer is not the trading wallet — refusing to sign")
+        validate_swap_message(tx, self.wallet)  # fee payer, single signer, allowlisted top-level programs
         if q.get("inputMint") not in (SOL_MINT,) and q.get("outputMint") not in (SOL_MINT,):
             raise RuntimeError("SAFETY: only SOL<->token swaps are permitted")
         # independent simulation with our RPC: verify success + bounded SOL loss
@@ -221,6 +288,7 @@ class LiveBroker:
             return Fill(ok=False, side="BUY", in_amount_raw=lamports, error=f"insufficient SOL balance ({bal} lamports)")
         try:
             q = await self.jupiter.quote(SOL_MINT, mint, lamports, cfg.max_slippage_bps)
+            validate_quote(q, SOL_MINT, mint, lamports, cfg.max_slippage_bps)
             expected_tokens = int(q["outAmount"]) / 10**decimals
             impact = impact_vs_mid(size_usd, expected_tokens, mid_price)
             if impact is not None and impact > cfg.max_price_impact_pct:
@@ -264,6 +332,7 @@ class LiveBroker:
             return Fill(ok=False, side="SELL", in_amount_raw=qty_raw, error="no token balance to sell")
         try:
             q = await self.jupiter.quote(mint, SOL_MINT, qty, cfg.max_slippage_bps)
+            validate_quote(q, mint, SOL_MINT, qty, cfg.max_slippage_bps)
             signed, lvbh, _ = await self._prepare(q, self.max_priority_lamports + 20_000)  # a sell should never lose more than fees
         except Exception as e:
             return Fill(ok=False, side="SELL", in_amount_raw=qty, error=f"pre-execution check failed: {e}", retryable=True)

@@ -24,6 +24,8 @@ class PortfolioState:
     consecutive_losses: int
     held_mints: set[str] = field(default_factory=set)
     cooldown_mints: set[str] = field(default_factory=set)
+    profile_open: dict[str, int] = field(default_factory=dict)  # open positions per SNIPE profile
+    profile_exposure_usd: dict[str, float] = field(default_factory=dict)  # current value per SNIPE profile
 
     @property
     def daily_drawdown_pct(self) -> float:
@@ -370,6 +372,11 @@ class RiskManager(BaseAgent):
             check("confidence", ana.confidence >= cfg.min_confidence, f"Confidence {ana.confidence:.2f} < {cfg.min_confidence:.2f}")
         max_open = int(sp["max_open_positions"])
         check("max_positions", pf.open_positions < max_open, f"Open positions {pf.open_positions} ≥ max {max_open}")
+        prof = str(profile) if snipe and profile else None
+        prof_cap = cfg.snipe_profile_max_open.get(prof) if prof else None
+        if prof_cap is not None:  # each profile has its own slot budget inside the shared SNIPE limit
+            n = pf.profile_open.get(prof, 0)
+            check("profile_positions", n < prof_cap, f"{prof}: {n} open ≥ its budget of {prof_cap}")
         check("daily_trades", pf.trades_today < cfg.max_daily_trades, f"Daily trade limit {cfg.max_daily_trades} reached")
         check("not_held", cand.mint not in pf.held_mints, "Already holding this token")
         check("cooldown", cand.mint not in pf.cooldown_mints, "Token in post-trade cooldown")
@@ -390,7 +397,10 @@ class RiskManager(BaseAgent):
             pf.cash_usd,
             liq * cfg.max_pool_share_pct / 100,
         )
-        exposure_room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd
+        exposure_room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd  # global limit (all profiles together)
+        prof_exp = cfg.snipe_profile_max_exposure_pct.get(prof) if prof else None
+        if prof_exp is not None:
+            exposure_room = min(exposure_room, pf.equity_usd * prof_exp / 100 - pf.profile_exposure_usd.get(prof, 0.0))
         size = min(size, max(0.0, exposure_room))
         checks["size_usd"] = round(size, 2)
         checks["exposure_room_usd"] = round(exposure_room, 2)

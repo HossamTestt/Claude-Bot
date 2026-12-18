@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TradingMode(StrEnum):
@@ -147,8 +147,23 @@ class TradingConfig(BaseModel):
     snipe_max_daily_drawdown_pct: float = Field(5.0, gt=0, le=100)
 
     # --- SNIPE profiles: three independent discovery + filter sets ---
-    snipe_profiles: list[SnipeProfile] = Field(default_factory=lambda: [SnipeProfile.PUMP_FUN_EARLY_LAUNCH, SnipeProfile.PUMPSWAP_DEX,
-                                                                        SnipeProfile.DEX_SCALPING])  # NEW_POOL is opt-in
+    # all four profiles run together; each has its own filters and exits (strategy_params) under the shared SNIPE limits
+    snipe_profiles: list[SnipeProfile] = Field(default_factory=lambda: list(SnipeProfile))
+    # Optional per-profile budgets INSIDE the shared SNIPE limits (snipe_max_open_positions / snipe_max_exposure_pct stay global).
+    # Empty = only the global limits. Keys are profile names.
+    snipe_profile_max_open: dict[str, int] = Field(default_factory=dict)
+    snipe_profile_max_exposure_pct: dict[str, float] = Field(default_factory=dict)
+
+    @field_validator("snipe_profile_max_open", "snipe_profile_max_exposure_pct")
+    @classmethod
+    def _profile_budgets(cls, v: dict) -> dict:
+        names = {p.value for p in SnipeProfile}
+        for k, x in v.items():
+            if k not in names:
+                raise ValueError(f"unknown profile {k!r}")
+            if not 0 <= x <= 100:
+                raise ValueError(f"{k}: budget must be between 0 and 100")
+        return v
     # PUMP_FUN_EARLY_LAUNCH: on-chain bonding-curve data (Solana RPC) + PumpPortal launch events.
     # Never buys at launch: the token is watched for early_observation_seconds first.
     early_observation_seconds: int = Field(60, ge=10, le=3600)
@@ -226,12 +241,23 @@ class TradingConfig(BaseModel):
     paper_starting_balance_usd: float = Field(10_000, gt=0)
     paper_extra_slippage_bps: int = Field(50, ge=0, le=2000)
     network_fee_lamports: int = Field(105_000, ge=0)  # base + priority estimate per swap
+    # Paper realism (engine/brokers.PaperBroker). The fill is the Jupiter quote (an executable route, not the displayed price),
+    # minus paper_extra_slippage_bps, minus network_fee_lamports. With a delay > 0 the swap is quoted again after the delay and
+    # the WORSE of the two quotes is used (price moves while a real transaction lands). A failure rate > 0 makes that share
+    # of paper swaps fail like a dropped transaction (the executor then retries like it would live).
+    paper_execution_delay_ms: int = Field(0, ge=0, le=10_000)
+    paper_swap_failure_pct: float = Field(0.0, ge=0, le=50)
 
     # scheduling
     pump_graduated_only: bool = True  # only feed graduated Pump.fun migrations (movers) into trading pipeline
     scan_interval_seconds: int = Field(10, ge=10, le=3600)
     monitor_interval_seconds: int = Field(10, ge=3, le=600)
     max_candidates_per_scan: int = Field(15, ge=1, le=100)
+    # --- discovery engine (engine/discovery.py): capacity is configurable, the queue persists across restarts ---
+    discovery_new_pool_pages: int = Field(1, ge=1, le=10)  # GeckoTerminal new_pools pages per scan (public API ~10 calls/min)
+    discovery_queue_max_age_minutes: float = Field(60.0, ge=5, le=1440)  # queued tokens older than this expire
+    discovery_backlog_per_scan: int = Field(10, ge=0, le=50)  # queued graduated tokens / new pools re-offered per scan
+    launch_max_tracked: int = Field(500, ge=10, le=5000)  # launches observed at once (persisted, so a restart keeps them)
     reprocess_after_minutes: float = Field(30, ge=1)
     stale_data_seconds: int = Field(90, ge=10)
     proposal_ttl_seconds: int = Field(300, ge=30)
@@ -363,3 +389,29 @@ PAPER_TEST_PRESET_3: dict = {
 # Switched on next to the Pump.fun launch profile, PAPER only. Turn it off from Telegram (/newpool off) or the dashboard.
 PAPER_TEST_PRESET_4_ID = "paper-test-2026-12-18d"
 PAPER_TEST_PRESET_4: dict = {"mode": "PAPER", "snipe_profiles": ["PUMP_FUN_EARLY_LAUNCH", "NEW_POOL"]}
+
+
+# Every SNIPE profile, in the order the scan evaluates them.
+ALL_SNIPE_PROFILES = [p.value for p in SnipeProfile]
+
+# Presets are applied ONLY on request (POST /api/v1/config/presets/{id}/apply) and never automatically to a saved
+# configuration (ConfigStore.load). A new installation starts from PHASE2_REFERENCE. Values are experimental paper-testing
+# parameters, not proven settings. No preset can enable LIVE: "mode" is forced to PAPER when a preset is applied.
+PHASE2_REFERENCE_ID = "phase2-reference"
+PHASE2_REFERENCE: dict = {
+    **PAPER_TEST_PRESET, "snipe_profiles": ALL_SNIPE_PROFILES,
+    # separate budgets per profile inside the global SNIPE limits (2 open positions, 5% exposure): no profile can take both slots
+    "snipe_profile_max_open": {p: 1 for p in ALL_SNIPE_PROFILES},
+    "snipe_profile_max_exposure_pct": {p: 3.0 for p in ALL_SNIPE_PROFILES},
+}
+PRESETS: dict[str, dict] = {
+    PHASE2_REFERENCE_ID: {"title": "Reference paper settings (all four SNIPE profiles)", "values": PHASE2_REFERENCE},
+    PAPER_TEST_PRESET_2_ID: {"title": "Looser entry filters, risk limits unchanged", "values": PAPER_TEST_PRESET_2},
+    PAPER_TEST_PRESET_3_ID: {"title": "Pump.fun early launch only, larger positions", "values": PAPER_TEST_PRESET_3},
+}
+LEGACY_PRESET_MARKERS = {"preset_applied": PAPER_TEST_PRESET_ID, "preset2_applied": PAPER_TEST_PRESET_2_ID,
+                         "preset3_applied": PAPER_TEST_PRESET_3_ID, "preset4_applied": PAPER_TEST_PRESET_4_ID}
+# Profile lists that an automatic preset wrote (older versions). Migration 1 restores all four profiles only when the
+# saved list is still exactly one of these AND nobody edited the settings after the preset wrote them.
+PRESET_WRITTEN_PROFILE_LISTS = [["PUMP_FUN_EARLY_LAUNCH"], ["PUMP_FUN_EARLY_LAUNCH", "NEW_POOL"]]
+CONFIG_VERSION = 1

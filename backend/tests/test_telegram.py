@@ -46,7 +46,7 @@ async def tg(supervisor):
 
 
 def msg(chat: int, text: str) -> dict:
-    return {"update_id": 1, "message": {"chat": {"id": chat}, "text": text}}
+    return {"update_id": 1, "message": {"chat": {"id": chat}, "from": {"id": chat}, "text": text}}
 
 
 @pytest.mark.asyncio
@@ -70,9 +70,9 @@ async def test_status_and_menu(tg):
 @pytest.mark.asyncio
 async def test_strategy_and_demo_from_buttons(tg, supervisor):
     bot, fake = tg
-    await bot.handle_update({"update_id": 2, "callback_query": {"id": "q", "data": "snipe", "message": {"chat": {"id": OWNER}}}})
+    await bot.handle_update({"update_id": 2, "callback_query": {"id": "q", "data": "snipe", "from": {"id": OWNER}, "message": {"chat": {"id": OWNER}}}})
     assert supervisor.cfg.strategy.value == "SNIPE"
-    await bot.handle_update({"update_id": 3, "callback_query": {"id": "q", "data": "demo_start:300:6", "message": {"chat": {"id": OWNER}}}})
+    await bot.handle_update({"update_id": 3, "callback_query": {"id": "q", "data": "demo_start:300:6", "from": {"id": OWNER}, "message": {"chat": {"id": OWNER}}}})
     assert supervisor.demo["phase"] == "RUNNING" and supervisor.demo["starting_balance_usd"] == 300
     await bot.handle_update(msg(OWNER, "/demo"))
     assert "$300.00" in fake.sent[-1]["text"]
@@ -83,7 +83,7 @@ async def test_strategy_and_demo_from_buttons(tg, supervisor):
 @pytest.mark.asyncio
 async def test_stranger_buttons_are_ignored(tg, supervisor):
     bot, fake = tg
-    await bot.handle_update({"update_id": 4, "callback_query": {"id": "q", "data": "kill_yes", "message": {"chat": {"id": STRANGER}}}})
+    await bot.handle_update({"update_id": 4, "callback_query": {"id": "q", "data": "kill_yes", "from": {"id": STRANGER}, "message": {"chat": {"id": STRANGER}}}})
     assert not supervisor.svc.risk.halted and fake.texts(STRANGER) == []
 
 
@@ -92,7 +92,7 @@ async def test_kill_needs_confirmation(tg, supervisor):
     bot, fake = tg
     await bot.handle_update(msg(OWNER, "/kill"))
     assert not supervisor.svc.risk.halted
-    await bot.handle_update({"update_id": 5, "callback_query": {"id": "q", "data": "kill_yes", "message": {"chat": {"id": OWNER}}}})
+    await bot.handle_update({"update_id": 5, "callback_query": {"id": "q", "data": "kill_yes", "from": {"id": OWNER}, "message": {"chat": {"id": OWNER}}}})
     assert supervisor.svc.risk.halted
     await bot.handle_update(msg(OWNER, "/resume"))
     assert not supervisor.svc.risk.halted
@@ -126,7 +126,7 @@ def test_parse_chat_ids():
 
 
 def cb(data: str, chat: int = OWNER, message_id: int = 7) -> dict:
-    return {"update_id": 9, "callback_query": {"id": "q", "data": data, "message": {"chat": {"id": chat}, "message_id": message_id}}}
+    return {"update_id": 9, "callback_query": {"id": "q", "data": data, "from": {"id": chat}, "message": {"chat": {"id": chat}, "message_id": message_id}}}
 
 
 @pytest.mark.asyncio
@@ -208,3 +208,26 @@ async def test_new_pool_toggle_and_its_settings(tg, supervisor):
     await bot.handle_update(cb("newpool:toggle"))
     assert "NEW_POOL" not in [str(p) for p in supervisor.cfg.snipe_profiles]
     assert supervisor.cfg.mode.value == "PAPER"
+
+
+@pytest.mark.asyncio
+async def test_in_an_allowed_group_only_listed_members_can_act(supervisor):
+    group, member, boss = -100123, 555, 777
+    sent: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        import json as _j
+
+        sent.append({"path": req.url.path, **_j.loads(req.content or b"{}")})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    bot = TelegramBot("T", {group}, supervisor, transport=httpx.MockTransport(handler), allowed_user_ids={boss})
+    assert not bot.authorized(group, member) and bot.authorized(group, boss) and not bot.authorized(group, 0)
+    await bot.handle_update({"update_id": 1, "callback_query": {"id": "q", "data": "kill_yes", "from": {"id": member},
+                                                                "message": {"chat": {"id": group}}}})
+    assert not supervisor.svc.risk.halted  # a group member who is not allowed cannot press the emergency stop
+    await bot.handle_update({"update_id": 2, "message": {"chat": {"id": group}, "from": {"id": member}, "text": "/status"}})
+    assert not any(x.get("chat_id") == group for x in sent if x["path"].endswith("/sendMessage"))
+    solo = TelegramBot("T", {group}, supervisor, transport=httpx.MockTransport(handler))
+    assert not solo.authorized(group, boss)  # groups need TELEGRAM_ALLOWED_USER_IDS
+    await bot.aclose() if hasattr(bot, "aclose") else None

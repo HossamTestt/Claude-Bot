@@ -129,7 +129,7 @@ async def test_telegram_withdraw_cancel_and_bad_input(tg):
     assert "رقم" in fake.texts(OWNER)[-1]
     await bot.handle_update(msg(OWNER, "/withdraw 0.5"))
     code = fake.texts(OWNER)[-1].split("/withdraw_confirm ")[1].split("<")[0].strip()
-    await bot.handle_update({"update_id": 2, "callback_query": {"id": "1", "data": "withdraw_cancel", "message": {"chat": {"id": OWNER}}}})
+    await bot.handle_update({"update_id": 2, "callback_query": {"id": "1", "data": "withdraw_cancel", "from": {"id": OWNER}, "message": {"chat": {"id": OWNER}}}})
     await bot.handle_update(msg(OWNER, f"/withdraw_confirm {code}"))
     assert svc.funds.rpc.sent == []
 

@@ -33,8 +33,16 @@ Pop-Location
 
 Start-Process powershell -WorkingDirectory $backend -ArgumentList "-NoExit", "-Command",
     "`$Host.UI.RawUI.WindowTitle='GROK BOT backend'; & '$python' -m uvicorn app.main:app_factory --factory --host 127.0.0.1 --port 8000"
+# The dashboard can control the bot, so by default it listens on this computer only (127.0.0.1) and needs no password.
+# To open it to other devices: set DASHBOARD_USER and DASHBOARD_PASSWORD (12+ characters) and DASHBOARD_HOST=0.0.0.0
+# in the environment before running this script (then a password is required on every request).
+$dashHost = if ($env:DASHBOARD_HOST) { $env:DASHBOARD_HOST } else { "127.0.0.1" }
+$authMode = if ($env:DASHBOARD_USER -and $env:DASHBOARD_PASSWORD) { "" } else { "local-only" }
+if ($dashHost -ne "127.0.0.1" -and $authMode -eq "local-only") {
+    throw "DASHBOARD_HOST=$dashHost opens the dashboard to the network: set DASHBOARD_USER and DASHBOARD_PASSWORD first."
+}
 Start-Process powershell -WorkingDirectory $frontend -ArgumentList "-NoExit", "-Command",
-    "`$Host.UI.RawUI.WindowTitle='GROK BOT dashboard'; npm start -- -p 3000"
+    "`$Host.UI.RawUI.WindowTitle='GROK BOT dashboard'; `$env:DASHBOARD_AUTH_DISABLED='$authMode'; npm start -- -p 3000 -H $dashHost"
 
 Write-Host ""
 Write-Host "Backend:   http://127.0.0.1:8000/health"

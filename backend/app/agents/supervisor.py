@@ -120,6 +120,7 @@ class Supervisor(BaseAgent):
         self.notifier = None  # e.g. TelegramBot: has .notify(text), must never block or raise
         self._entry_reason: dict[str, str] = {}
         self.launches = LaunchTracker()
+        self._launches_restored = False
         self.mood = MarketMood()  # breadth of the scanned market (engine/mood.py)
         self.pinned_notes: dict[str, dict[str, str]] = {}  # coin you picked → last decision, shown on the dashboard
         self.launch_stats: dict[str, int] = {"tracked": 0, "snapshots": 0, "evaluated": 0, "qualified": 0}
@@ -159,6 +160,8 @@ class Supervisor(BaseAgent):
     # ------------------------------------------------------------------ lifecycle
     async def start(self, run_loops: bool = True) -> None:
         await self.svc.config.load()
+        for line in self.svc.config.migration_log:  # every change load() made to saved settings is visible in the audit log
+            await self.svc.logger.log("WARNING", self.name, "config_migration", line)
         async with self.svc.db.session() as s:
             await paper_account(s, self.cfg.paper_starting_balance_usd)
         rt = self.svc.config.runtime
@@ -260,7 +263,11 @@ class Supervisor(BaseAgent):
                     txs[-1].status = "FAILED"
             closing = list((await s.execute(select(Position).where(Position.status == "CLOSING"))).scalars())
             for p in closing:
-                p.status = "OPEN"  # exit will be re-attempted by the monitor
+                unresolved = (await s.execute(select(Order.id).where(Order.position_id == p.id, Order.side == "SELL",
+                                                                     Order.status == "SUBMITTED"))).first()
+                if unresolved is None:
+                    p.status = "OPEN"  # no sell can have landed: the exit is re-attempted by the monitor
+                # else: a sell is in flight with an unknown outcome -> resolve_pending_exits() decides, never a second sell
         if pending or closing:
             await self.svc.logger.log("WARNING", self.name, "reconcile", f"Recovered {len(pending)} orders and {len(closing)} closing positions")
 
@@ -347,7 +354,12 @@ class Supervisor(BaseAgent):
                         .distinct().limit(20))).scalars())
             pinned = self.pinned_mints() if snipe else set()
             skip = (recent - set(scalp_targets) - pinned) | held | pend
-            extra = list(dict.fromkeys([*pinned, *watch, *scalp_targets.keys(), *reentry_watch]))
+            backlog: list[str] = []
+            if snipe and self.svc.scout.queue is not None and cfg.discovery_backlog_per_scan:
+                with contextlib.suppress(Exception):  # graduated tokens / new pools from the queue that were never evaluated
+                    backlog = [m for m in await self.svc.scout.queue.dex_backlog(now, cfg.discovery_queue_max_age_minutes,
+                                                                                 cfg.discovery_backlog_per_scan) if m not in held and m not in pend]
+            extra = list(dict.fromkeys([*pinned, *watch, *scalp_targets.keys(), *reentry_watch, *backlog]))
             try:
                 cands = await self.svc.scout.scan(cfg, skip, extra_mints=extra)
             except Exception as e:
@@ -363,6 +375,11 @@ class Supervisor(BaseAgent):
                     await self.svc.logger.log("INFO", self.name, "market_mood", f"Market mood {before.value} → {now_mood.mood.value}: {now_mood.reason}",
                                               now_mood.to_dict())
             summary = {"candidates": len(cands), "passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
+            if self.svc.scout.queue is not None and cands:
+                with contextlib.suppress(Exception):
+                    await self.svc.scout.queue.mark([c.mint for c in cands], "EVALUATED")
+                    got = {c.mint for c in cands}
+                    await self.svc.scout.queue.no_market_data([m for m in backlog if m not in got])
             for c in cands:
                 if self._stopping.is_set():
                     break
@@ -577,6 +594,15 @@ class Supervisor(BaseAgent):
         if chain is None:
             return out
         now = datetime.now(UTC)
+        queue = self.svc.scout.queue
+        self.launches.max_tracked = cfg.launch_max_tracked
+        if queue is not None and not self._launches_restored:
+            # after a restart: launches seen before the restart are still observed (persistent queue, not only the WS buffer)
+            self._launches_restored = True
+            with contextlib.suppress(Exception):
+                n = self.launches.restore(await queue.launches(now, cfg.early_max_age_minutes, cfg.launch_max_tracked), now)
+                if n:
+                    await self.svc.logger.log("INFO", self.name, "launches_restored", f"{n} launches restored from the discovery queue")
         self.launches.ingest(self.svc.pumpportal.recent_events(limit=250), now, cfg.early_max_age_minutes)
         self.launches.sync_pinned({e["mint"]: e.get("symbol") for e in self.pinned_entries()}, now)  # coins you picked, whatever their age
         for t in self.launches.need_snapshot(cfg.early_max_new_per_scan):
@@ -605,6 +631,9 @@ class Supervisor(BaseAgent):
                 out[k] += res.get(k, 0)
         self.launch_stats["tracked"] = len(self.launches.launches)
         self.launch_stats["evaluated"] += out["evaluated"]
+        if queue is not None:
+            with contextlib.suppress(Exception):
+                await queue.save_launch_state(self.launches.state())
         return out
 
     async def _observe_launch(self, t: TrackedLaunch, sol_usd: float, size_usd: float) -> tuple[LaunchObservation | None, str | None]:
@@ -1066,12 +1095,29 @@ class Supervisor(BaseAgent):
                                                              position_id=position_id)
         except Exception as e:
             order_id, fill = None, Fill(ok=False, side="SELL", error=f"{type(e).__name__}: {e}")
+        if not fill.ok:
+            unknown = fill.tx_status == "SUBMITTED" or bool(fill.extra.get("needs_reconcile"))
+            async with self.svc.db.session() as s:
+                p = await s.get(Position, position_id)
+                if unknown:
+                    # the sell may have landed: never send a second sell. Stays CLOSING until resolve_pending_exits() reads
+                    # the signature (landed -> closed from the chain fill; failed/expired -> OPEN and the exit is retried).
+                    await self.svc.logger.risk_event("EXIT_PENDING", "CRITICAL", f"{symbol}: {reason} exit sent but not confirmed "
+                                                     f"({fill.error}); waiting for the signature, no second sell", p.id,
+                                                     {"signature": fill.signature, "order_id": order_id})
+                    return False
+                p.status = "OPEN"  # provably not executed: retry next monitor cycle
+                await self.svc.logger.risk_event("EXIT_FAILED", "WARNING", f"{symbol}: {reason} exit failed — {fill.error}; will retry", p.id)
+            return False
+        return await self._finish_close(position_id, reason, fill, order_id)
+
+    async def _finish_close(self, position_id: int, reason: str, fill: Fill, order_id: int | None) -> bool:
+        cfg = self.cfg
         async with self.svc.db.session() as s:
             p = await s.get(Position, position_id)
-            if not fill.ok:
-                p.status = "OPEN"  # retry next monitor cycle
-                await self.svc.logger.risk_event("EXIT_FAILED", "WARNING", f"{symbol}: {reason} exit failed — {fill.error}; will retry", p.id)
+            if p is None or p.status == "CLOSED":
                 return False
+            mint, symbol = p.token.mint, p.token.symbol
             gross = fill.notional_usd or 0.0
             p.status, p.closed_at, p.exit_reason = "CLOSED", datetime.now(UTC), reason
             p.exit_price_usd, p.proceeds_usd, p.exit_fees_usd = fill.fill_price_usd, gross, fill.fee_usd
@@ -1097,9 +1143,75 @@ class Supervisor(BaseAgent):
         await self.svc.logger.log("INFO", "EXECUTOR", "position_closed", f"{symbol}: SELL ({reason}) P&L ${pnl:+.2f}", {"position_id": position_id, "order_id": order_id})
         return True
 
+    async def resolve_pending_exits(self) -> dict[str, int]:
+        """LIVE exits whose sell was sent but not confirmed (position CLOSING, SELL order SUBMITTED): read the signature.
+        Landed -> close from the on-chain fill. Failed / blockhash expired -> order FAILED, position OPEN (exit retried).
+        Still unknown -> wait. A second sell is never sent while the first one's outcome is unknown."""
+        out = {"closed": 0, "reopened": 0, "waiting": 0}
+        async with self.svc.db.session() as s:
+            rows = (await s.execute(select(Position.id, Order.id, Token.mint, Position.decimals)
+                                    .join(Order, Order.position_id == Position.id).join(Token, Token.id == Position.token_id)
+                                    .where(Position.status == "CLOSING", Order.side == "SELL", Order.status == "SUBMITTED"))).all()
+        if not rows:
+            return out
+        broker = self.live_broker
+        for pos_id, order_id, mint, decimals in rows:
+            async with self.svc.db.session() as s:
+                tx = (await s.execute(select(Transaction).where(Transaction.order_id == order_id).order_by(Transaction.id.desc()))).scalars().first()
+                prop = (await s.execute(select(TradeProposal).where(TradeProposal.position_id == pos_id, TradeProposal.side == "SELL")
+                                        .order_by(TradeProposal.id.desc()))).scalars().first()
+            reason = (prop.reason if prop else None) or "EXIT"
+            if tx is None or broker is None:
+                out["waiting"] += 1  # no signature to check, or the live wallet is not loaded: manual review via reconcile log
+                continue
+            st = None
+            with contextlib.suppress(Exception):
+                st = await self.svc.rpc.signature_status(tx.signature)
+            landed = bool(st) and not st.get("err") and st.get("confirmationStatus") in ("confirmed", "finalized")
+            failed = bool(st) and bool(st.get("err"))
+            expired = False
+            if not st and tx.last_valid_block_height:
+                with contextlib.suppress(Exception):
+                    expired = await self.svc.rpc.get_block_height() > tx.last_valid_block_height
+            if landed:
+                try:
+                    tok_delta, sol_delta, fee = await broker._fill_from_chain(tx.signature, mint)
+                except Exception as e:  # noqa: BLE001
+                    await self.svc.logger.risk_event("EXIT_PENDING", "CRITICAL", f"sell {tx.signature[:12]}… landed but the fill could not be read: {e}", pos_id)
+                    out["waiting"] += 1
+                    continue
+                sol = await self.get_sol_price()
+                gross = (sol_delta + fee) / LAMPORTS_PER_SOL * sol
+                tokens = -tok_delta / 10 ** (decimals or 0)
+                fill = Fill(ok=True, side="SELL", in_amount_raw=-tok_delta, filled_out_raw=sol_delta + fee, notional_usd=gross,
+                            fill_price_usd=gross / tokens if tokens else None, fee_lamports=fee, fee_usd=fee / LAMPORTS_PER_SOL * sol,
+                            signature=tx.signature, tx_status="CONFIRMED")
+                async with self.svc.db.session() as s:
+                    o = await s.get(Order, order_id)
+                    o.status, o.error, o.fill_price_usd, o.notional_usd = "FILLED", None, fill.fill_price_usd, gross
+                    t = await s.get(Transaction, tx.id)
+                    t.status, t.confirmed_at = "CONFIRMED", datetime.now(UTC)
+                await self._finish_close(pos_id, reason, fill, order_id)
+                out["closed"] += 1
+            elif failed or expired:
+                async with self.svc.db.session() as s:
+                    o = await s.get(Order, order_id)
+                    o.status, o.error = "FAILED", f"{'on-chain error' if failed else 'blockhash expired'} (resolved)"
+                    t = await s.get(Transaction, tx.id)
+                    t.status = "FAILED" if failed else "EXPIRED"
+                    p = await s.get(Position, pos_id)
+                    p.status = "OPEN"
+                await self.svc.logger.risk_event("EXIT_FAILED", "WARNING", f"sell {tx.signature[:12]}… did not land; exit will be retried", pos_id)
+                out["reopened"] += 1
+            else:
+                out["waiting"] += 1
+        return out
+
     # ------------------------------------------------------------------ housekeeping
     async def housekeeping(self) -> None:
         now = datetime.now(UTC)
+        with contextlib.suppress(Exception):
+            await self.resolve_pending_exits()
         try:
             await self.finish_demo_if_due()
         except Exception as e:
@@ -1108,6 +1220,9 @@ class Supervisor(BaseAgent):
             await self.get_sol_price()
         except Exception as e:
             await self.svc.logger.log("WARNING", self.name, "price_source_error", f"SOL price refresh failed: {e}")
+        if self.svc.scout.queue is not None:
+            with contextlib.suppress(Exception):
+                await self.svc.scout.queue.expire(now, self.cfg.discovery_queue_max_age_minutes)
         # expire stale proposals
         async with self.svc.db.session() as s:
             props = list((await s.execute(select(TradeProposal).where(TradeProposal.status == "PENDING", TradeProposal.expires_at.is_not(None)))).scalars())
@@ -1512,6 +1627,16 @@ class Supervisor(BaseAgent):
             "market_mood": {**self.mood.reading.to_dict(), "gate": self.cfg.mood_gate_enabled},
             "pinned_scalp": self.pinned_status(),
             "demo": rt.get("demo"),
+            "discovery": dict(self.svc.scout.queue.stats) if self.svc.scout.queue is not None else None,
+            "paper_model": {  # how paper fills are simulated (shown on the dashboard so results are read with that in mind)
+                "quote_source": "Jupiter executable quote for the exact size (not the displayed price)",
+                "extra_slippage_bps": self.cfg.paper_extra_slippage_bps,
+                "network_fee_lamports": self.cfg.network_fee_lamports,
+                "execution_delay_ms": self.cfg.paper_execution_delay_ms,
+                "swap_failure_pct": self.cfg.paper_swap_failure_pct,
+                "max_price_impact_pct": self.cfg.max_price_impact_pct,
+                "partial_fills": "not modelled: a Jupiter route fills fully or fails",
+            },
         }
 
     def agent_cards(self) -> list[dict[str, Any]]:

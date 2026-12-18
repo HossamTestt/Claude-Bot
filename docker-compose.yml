@@ -41,8 +41,8 @@ services:
     environment:
       BACKEND_URL: http://backend:8000
       BOT_API_KEY: ${BOT_API_KEY:?set BOT_API_KEY in .env (same value as API_KEY)}
-      DASHBOARD_USER: ${DASHBOARD_USER:-}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_USER: ${DASHBOARD_USER:?set DASHBOARD_USER in .env (the dashboard can control the bot)}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD (12+ characters) in .env}
     depends_on:
       - backend
     ports:

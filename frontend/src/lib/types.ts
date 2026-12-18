@@ -38,6 +38,7 @@ export interface Status {
   snipe_profiles?: string[];
   market_mood?: MarketMood;
   pinned_scalp?: PinnedCoin[];
+  paper_model?: PaperModel;
 }
 
 export interface PinnedCoin {
@@ -380,4 +381,14 @@ export interface FundsOverview {
   open_live_positions: number | null;
   error: string | null;
   recent: FundTransferRow[];
+}
+
+export interface PaperModel {
+  quote_source: string;
+  extra_slippage_bps: number;
+  network_fee_lamports: number;
+  execution_delay_ms: number;
+  swap_failure_pct: number;
+  max_price_impact_pct: number;
+  partial_fills: string;
 }

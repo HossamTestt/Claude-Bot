@@ -42,7 +42,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if token:
             from app.integrations.telegram import TelegramBot, parse_chat_ids
 
-            bot = TelegramBot(token, parse_chat_ids(settings.telegram_allowed_chat_ids), supervisor, tg_health)
+            bot = TelegramBot(token, parse_chat_ids(settings.telegram_allowed_chat_ids), supervisor, tg_health,
+                              allowed_user_ids=parse_chat_ids(settings.telegram_allowed_user_ids))
             supervisor.notifier = bot
             bot.start()
         app.state.telegram = bot

@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.agents.base import BaseAgent
+from app.engine.discovery import DiscoveryEvent, DiscoveryQueue, from_pumpportal
 from app.integrations.dexscreener import DexScreenerClient, parse_pair
 from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.pumpportal import PumpPortalClient
@@ -38,26 +39,45 @@ class ScoutAgent(BaseAgent):
     role = "Token discovery & market monitoring"
 
     def __init__(self, dex: DexScreenerClient, logger=None, pumpportal: PumpPortalClient | None = None,  # noqa: ANN001
-                 gecko: GeckoTerminalClient | None = None) -> None:
+                 gecko: GeckoTerminalClient | None = None, queue: DiscoveryQueue | None = None) -> None:
         super().__init__(logger)
         self.dex = dex
         self.pumpportal = pumpportal
         self.gecko = gecko
+        self.queue = queue  # persistent, deduplicated record of everything discovered (survives restarts)
 
     async def scan(self, cfg: TradingConfig, skip_mints: set[str], extra_mints: list[str] | None = None) -> list[Candidate]:
         """Discover candidates. `skip_mints` = recently processed / held / cooling-down tokens (dedup)."""
         async with self.task("scan") as ctx:
+            now = datetime.now(UTC)
+            events: list[DiscoveryEvent] = []
             discovered = await self.dex.latest_solana_mints()
             sources = dict(discovered)
+            events += [DiscoveryEvent(mint=m, source=src, seen_at=now) for m, src in discovered]
             if self.pumpportal is not None:
                 for m, src in self.pumpportal.recent_mints(graduated_only=cfg.pump_graduated_only):
                     sources.setdefault(m, src)
-            if self.gecko is not None and cfg.strategy == Strategy.SNIPE and SnipeProfile.NEW_POOL in cfg.snipe_profiles:
-                try:  # pools that just got liquidity; DexScreener then supplies the market data
-                    for m, _dex, _at in await self.gecko.new_pools():
-                        sources[m] = "new_pool"
+                events += [e for e in (from_pumpportal(x) for x in self.pumpportal.recent_events(limit=250)) if e is not None]
+            pool_profiles = {SnipeProfile.NEW_POOL, SnipeProfile.PUMPSWAP_DEX}
+            if self.gecko is not None and cfg.strategy == Strategy.SNIPE and pool_profiles & set(cfg.snipe_profiles):
+                try:  # pools that just got liquidity on any DEX; DexScreener then supplies the market data
+                    pools = await self.gecko.new_pool_events(pages=cfg.discovery_new_pool_pages)
+                    self.stats.extra.pop("new_pools_error", None)
                 except Exception as e:  # noqa: BLE001 - discovery source down: the other sources still run
+                    pools = []
                     self.stats.extra["new_pools_error"] = f"{type(e).__name__}: {e}"[:200]
+                for ev in pools:
+                    if ev.bonding_status == "CURVE":
+                        continue  # still on the Pump.fun curve: the on-chain launch pipeline owns it
+                    events.append(ev)
+                    if SnipeProfile.NEW_POOL in cfg.snipe_profiles or ev.graduated:
+                        sources[ev.mint] = "new_pool"
+                self.stats.extra["new_pools_seen"] = len(pools)
+            if self.queue is not None:
+                try:
+                    self.stats.extra["queue_new"] = await self.queue.upsert([e for e in events if e.mint not in IGNORED_MINTS])
+                except Exception as e:  # noqa: BLE001 - the queue is a record; a write failure must not stop the scan
+                    self.stats.extra["queue_error"] = f"{type(e).__name__}: {e}"[:200]
             for m in extra_mints or []:
                 sources.setdefault(m, "watchlist")
             mints = [m for m in sources if m not in skip_mints and m not in IGNORED_MINTS]
@@ -66,7 +86,6 @@ class ScoutAgent(BaseAgent):
             if not mints:
                 return []
             pairs = await self.dex.pairs_for_mints(mints)
-            now = datetime.now(UTC)
             cands: list[Candidate] = []
             for mint, pair in pairs.items():
                 md = parse_pair(pair, now)
