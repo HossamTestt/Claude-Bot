@@ -18,6 +18,7 @@ htmlcov/
 
 # --- databases ---
 *.db
+*.db.bak*
 *.db-shm
 *.db-wal
 *.sqlite*
