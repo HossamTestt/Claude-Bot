@@ -19,8 +19,9 @@ from app.db.models import DiscoveredToken
 from app.db.session import Database
 
 ACTIVE = ("PENDING", "TRACKING", "EVALUATED")
-LAUNCH_SOURCES = ("pumpportal_create",)
-DEX_SOURCES = ("pumpportal_migrate", "new_pool")
+LAUNCH_SOURCES = ("pumpportal_create", "chain_pump_launch")
+DEX_SOURCES = ("pumpportal_migrate", "new_pool", "chain_pump_graduation", "chain_pumpswap_pool", "chain_meteora_damm2_pool",
+               "chain_meteora_dbc_graduation")
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -119,6 +120,20 @@ class DiscoveryQueue:
                     row.bonding_status = ev.bonding_status
         self.stats["new"] += new
         return new
+
+    async def rows(self, mints: list[str]) -> dict[str, DiscoveredToken]:
+        if not mints:
+            return {}
+        async with self.db.session() as s:
+            return {r.mint: r for r in (await s.execute(select(DiscoveredToken).where(DiscoveredToken.mint.in_(mints)))).scalars()}
+
+    async def save_validation(self, results: dict[str, dict[str, Any]]) -> None:
+        if not results:
+            return
+        async with self.db.session() as s:
+            for r in (await s.execute(select(DiscoveredToken).where(DiscoveredToken.mint.in_(list(results))))).scalars():
+                r.validation = {**(r.validation or {}), **results[r.mint]}
+            await s.commit()
 
     async def launches(self, now: datetime, max_age_minutes: float, limit: int) -> list[DiscoveredToken]:
         """Bonding-curve launches still worth observing (restores the launch tracker after a restart)."""

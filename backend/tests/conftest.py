@@ -138,6 +138,7 @@ class FakeMarket:
         self.fail: set[str] = set()  # hosts to fail with 503: {"rugcheck", "rpc", "jupiter", "dex"}
         self.calls: list[str] = []
         self.quote_impact = 0.003  # 0.3% route impact
+        self.no_sell_route: set[str] = set()  # mints Jupiter cannot quote a sell for
         self.launches: dict[str, FakeLaunch] = {}
 
     def add_launch(self, launch: FakeLaunch, symbol: str = "LAUNCH") -> FakeLaunch:
@@ -252,6 +253,8 @@ class FakeMarket:
                 usd = amt / 1e9 * self.sol_price
                 out = int(usd / t.price * 10**t.decimals * (1 - self.quote_impact))
             else:
+                if inm in self.no_sell_route:
+                    return httpx.Response(400, json={"error": "No routes found"})
                 t = self.tokens[inm]
                 usd = amt / 10**t.decimals * t.price
                 out = int(usd / self.sol_price * 1e9 * (1 - self.quote_impact))

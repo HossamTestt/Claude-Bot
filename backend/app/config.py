@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     jupiter_base_url: str = "https://lite-api.jup.ag"
     jupiter_api_key: SecretStr = SecretStr("")
     solana_rpc_urls: str = "https://api.mainnet-beta.solana.com"
+    # --- real-time on-chain discovery (logsSubscribe per program; see integrations/solana_logs.py) ---
+    # Empty = derived from the first SOLANA_RPC_URLS entry (https -> wss). The public endpoint works but drops the
+    # connection often (7 drops in 150 s when tested); a dedicated RPC provider's WebSocket URL is recommended.
+    solana_ws_url: str = ""
+    chain_discovery_enabled: bool = True
+    chain_resolver_rps: float = 2.0  # getTransaction calls per second used to read discovered events
+    discovery_alert_after_seconds: int = 120  # a WebSocket source down this long raises an alert
 
     # --- live trading gates ---
     live_trading_enabled: bool = False
@@ -57,6 +64,13 @@ class Settings(BaseSettings):
     @classmethod
     def _upper(cls, v: str) -> str:
         return v.upper()
+
+    @property
+    def ws_url(self) -> str:
+        if self.solana_ws_url.strip():
+            return self.solana_ws_url.strip()
+        first = (self.rpc_url_list or ["https://api.mainnet-beta.solana.com"])[0]
+        return "wss://" + first.split("://", 1)[-1] if first.startswith("https://") else "ws://" + first.split("://", 1)[-1]
 
     @property
     def rpc_url_list(self) -> list[str]:

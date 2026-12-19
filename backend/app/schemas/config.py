@@ -257,6 +257,7 @@ class TradingConfig(BaseModel):
     discovery_new_pool_pages: int = Field(1, ge=1, le=10)  # GeckoTerminal new_pools pages per scan (public API ~10 calls/min)
     discovery_queue_max_age_minutes: float = Field(60.0, ge=5, le=1440)  # queued tokens older than this expire
     discovery_backlog_per_scan: int = Field(10, ge=0, le=50)  # queued graduated tokens / new pools re-offered per scan
+    snipe_require_exit_route: bool = True  # DEX profiles: a Jupiter sell quote for the bought size must exist before entry
     launch_max_tracked: int = Field(500, ge=10, le=5000)  # launches observed at once (persisted, so a restart keeps them)
     reprocess_after_minutes: float = Field(30, ge=1)
     stale_data_seconds: int = Field(90, ge=10)

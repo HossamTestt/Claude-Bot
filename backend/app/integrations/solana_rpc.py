@@ -103,4 +103,4 @@ class SolanaRpc:
         return vals[0]
 
     async def get_transaction(self, sig: str) -> dict[str, Any] | None:
-        return await self.call("getTransaction", [sig, {"encoding": "jsonParsed", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])
+        return await self.call("getTransaction", [sig, {"encoding": "jsonParsed", "commitment": "confirmed", "maxSupportedTransactionVersion": 1}])  # v1 transactions exist on mainnet (seen live 2026-12)

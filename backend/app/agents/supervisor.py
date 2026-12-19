@@ -43,6 +43,7 @@ from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, Reentry
 from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
+from app.engine import market_validation
 from app.integrations.jupiter import LAMPORTS_PER_SOL, SOL_MINT
 from app.integrations.pumpfun import LaunchObservation
 from app.schemas.agents import AnalysisReport, Candidate, FactorScore, MarketData, SecurityReport, Tier, Verdict
@@ -121,6 +122,7 @@ class Supervisor(BaseAgent):
         self._entry_reason: dict[str, str] = {}
         self.launches = LaunchTracker()
         self._launches_restored = False
+        self._last_chain_prune: datetime | None = None
         self.mood = MarketMood()  # breadth of the scanned market (engine/mood.py)
         self.pinned_notes: dict[str, dict[str, str]] = {}  # coin you picked → last decision, shown on the dashboard
         self.launch_stats: dict[str, int] = {"tracked": 0, "snapshots": 0, "evaluated": 0, "qualified": 0}
@@ -176,12 +178,63 @@ class Supervisor(BaseAgent):
         if run_loops:
             self._stopping.clear()
             self.svc.pumpportal.start()
+            if self.svc.chain_logs is not None:
+                self.svc.chain_logs.start()
             self._tasks = [
+                asyncio.create_task(self._loop("chain_events", self.chain_cycle, lambda: 2)),
                 asyncio.create_task(self._loop("scan", self._scheduled_scan, lambda: self.cfg.scan_interval_seconds)),
                 asyncio.create_task(self._loop("monitor", self.monitor_cycle, lambda: self.cfg.monitor_interval_seconds)),
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
                 asyncio.create_task(self._loop("funds", self._funds_cycle, lambda: 45)),
             ]
+
+    async def chain_cycle(self) -> dict[str, int]:
+        """Resolve stored on-chain discovery events (rate limited) into discovery-queue entries."""
+        if self.svc.chain_events is None:
+            return {}
+        return await self.svc.chain_events.process_pending(limit=20)
+
+    async def discovery_watch(self, now: datetime) -> list[dict[str, Any]]:
+        """Alert once when a discovery source goes down, once when it is back."""
+        dh = self.svc.discovery_health
+        if dh is None:
+            return []
+        if self.svc.chain_events is not None:
+            with contextlib.suppress(Exception):
+                await self.svc.chain_events.backlog()
+            if self._last_chain_prune is None or now - self._last_chain_prune > timedelta(hours=1):
+                self._last_chain_prune = now
+                with contextlib.suppress(Exception):
+                    await self.svc.chain_events.prune(now)
+        alerts = dh.alerts(now)
+        for a in alerts:
+            if a["state"] == "down":
+                msg = f"Discovery source {a['source']} is down (since {a['since']}){': ' + a['last_error'] if a.get('last_error') else ''}"
+                await self.svc.logger.risk_event("DISCOVERY_SOURCE_DOWN", "WARNING", msg, None, a)
+                self.notify(f"⚠️ {msg}")
+            else:
+                await self.svc.logger.log("INFO", self.name, "discovery_source_restored", f"Discovery source {a['source']} is back", a)
+                self.notify(f"✅ Discovery source {a['source']} is back")
+        return alerts
+
+    async def exit_route_check(self, mint: str, size_usd: float) -> dict[str, Any]:
+        """Executable-sell check before a DEX entry: quote the buy, then quote selling what it would buy."""
+        cfg = self.cfg
+        sol = await self.get_sol_price()
+        lamports = int(size_usd / sol * LAMPORTS_PER_SOL)
+        buy_out = sell_out = None
+        try:
+            q = await self.svc.jupiter.quote(SOL_MINT, mint, lamports, cfg.max_slippage_bps)
+            buy_out = int(q.get("outAmount") or 0) or None
+        except Exception:  # noqa: BLE001 - no buy route
+            buy_out = None
+        if buy_out:
+            try:
+                q2 = await self.svc.jupiter.quote(mint, SOL_MINT, buy_out, cfg.max_slippage_bps)
+                sell_out = int(q2.get("outAmount") or 0) or None
+            except Exception:  # noqa: BLE001 - no sell route
+                sell_out = None
+        return market_validation.round_trip(lamports, buy_out, sell_out)
 
     async def _funds_cycle(self) -> None:
         """Detect deposits and settle in-flight withdrawals. Idle (no RPC calls) until a wallet exists."""
@@ -204,6 +257,8 @@ class Supervisor(BaseAgent):
     async def stop(self) -> None:
         self._stopping.set()
         await self.svc.pumpportal.stop()
+        if self.svc.chain_logs is not None:
+            await self.svc.chain_logs.stop()
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -596,12 +651,13 @@ class Supervisor(BaseAgent):
         now = datetime.now(UTC)
         queue = self.svc.scout.queue
         self.launches.max_tracked = cfg.launch_max_tracked
-        if queue is not None and not self._launches_restored:
-            # after a restart: launches seen before the restart are still observed (persistent queue, not only the WS buffer)
+        if queue is not None:
+            # launches from the persistent queue: after a restart (seen before it), and every cycle for launches found on-chain
+            first = not self._launches_restored
             self._launches_restored = True
             with contextlib.suppress(Exception):
                 n = self.launches.restore(await queue.launches(now, cfg.early_max_age_minutes, cfg.launch_max_tracked), now)
-                if n:
+                if n and first:
                     await self.svc.logger.log("INFO", self.name, "launches_restored", f"{n} launches restored from the discovery queue")
         self.launches.ingest(self.svc.pumpportal.recent_events(limit=250), now, cfg.early_max_age_minutes)
         self.launches.sync_pinned({e["mint"]: e.get("symbol") for e in self.pinned_entries()}, now)  # coins you picked, whatever their age
@@ -837,6 +893,22 @@ class Supervisor(BaseAgent):
             await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: risk rejected — {'; '.join(dec.reasons[:3])}", {"mint": c.mint, "checks": dec.checks})
             return False
         await self.svc.logger.log("INFO", "RISK", "trade_approved", f"{label}: risk approved, size ${dec.size_usd:.2f}", {"mint": c.mint, "checks": dec.checks})
+        if profile is not None and profile != SnipeProfile.PUMP_FUN_EARLY_LAUNCH and cfg.snipe_require_exit_route:
+            try:
+                rt = await self.exit_route_check(c.mint, dec.size_usd)
+            except Exception as e:  # noqa: BLE001 - cannot verify the exit: do not enter
+                rt = {"status": "check_failed", "executable_sell": None, "error": f"{type(e).__name__}: {e}"[:120]}
+            if self.svc.scout.queue is not None:
+                with contextlib.suppress(Exception):
+                    await self.svc.scout.queue.save_validation({c.mint: {"exit_route": rt}})
+            if rt.get("status") != "ok":
+                why = {"no_sell_route": "no executable sell route (Jupiter cannot quote selling this size)",
+                       "no_buy_route": "no executable buy route", "check_failed": "exit route could not be verified"}.get(rt["status"], rt["status"])
+                async with self.svc.db.session() as s:
+                    opp = await s.get(Opportunity, opp_id)
+                    await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": [why], "exit_route": rt})
+                await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: {why}", {"mint": c.mint, "exit_route": rt, "profile": profile})
+                return False
 
         if not cfg.autonomous or broker is None:
             why = "autonomous execution disabled" if not cfg.autonomous else "no authorized broker for LIVE mode"
@@ -1223,6 +1295,8 @@ class Supervisor(BaseAgent):
         if self.svc.scout.queue is not None:
             with contextlib.suppress(Exception):
                 await self.svc.scout.queue.expire(now, self.cfg.discovery_queue_max_age_minutes)
+        with contextlib.suppress(Exception):
+            await self.discovery_watch(now)
         # expire stale proposals
         async with self.svc.db.session() as s:
             props = list((await s.execute(select(TradeProposal).where(TradeProposal.status == "PENDING", TradeProposal.expires_at.is_not(None)))).scalars())
@@ -1628,6 +1702,8 @@ class Supervisor(BaseAgent):
             "pinned_scalp": self.pinned_status(),
             "demo": rt.get("demo"),
             "discovery": dict(self.svc.scout.queue.stats) if self.svc.scout.queue is not None else None,
+            "discovery_health": self.svc.discovery_health.snapshot() if self.svc.discovery_health is not None else None,
+            "market_validation": dict(self.svc.scout.validation_stats),
             "paper_model": {  # how paper fills are simulated (shown on the dashboard so results are read with that in mind)
                 "quote_source": "Jupiter executable quote for the exact size (not the displayed price)",
                 "extra_slippage_bps": self.cfg.paper_extra_slippage_bps,

@@ -27,6 +27,8 @@ describe("proxy allow-list", () => {
   it("allows only known backend routes", () => {
     expect(isAllowedPath("dashboard")).toBe(true);
     expect(isAllowedPath("proposals/12/approve")).toBe(true);
+    expect(isAllowedPath("discovery/health")).toBe(true);
+    expect(isAllowedPath("performance/analysis")).toBe(true);
     expect(isAllowedPath("control/kill-switch")).toBe(true);
     expect(isAllowedPath("control/live/authorize")).toBe(true);
     expect(isAllowedPath("funds")).toBe(true); // read-only wallet overview

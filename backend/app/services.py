@@ -23,6 +23,9 @@ from app.integrations.pumpfun import PumpFunChain
 from app.integrations.pumpportal import PumpPortalClient
 from app.integrations.rugcheck import RugCheckClient
 from app.integrations.solana_rpc import SolanaRpc
+from app.engine.chain_discovery import ChainEventStore
+from app.engine.discovery_health import DiscoveryHealth
+from app.integrations.solana_logs import LogsSubscriber
 
 
 @dataclass
@@ -47,9 +50,14 @@ class Services:
     http_clients: list[HttpClient]
     pumpfun: PumpFunChain | None = None
     funds: FundsManager | None = None
+    discovery_health: DiscoveryHealth | None = None
+    chain_events: ChainEventStore | None = None
+    chain_logs: LogsSubscriber | None = None
 
     async def aclose(self) -> None:
         await self.pumpportal.stop()
+        if self.chain_logs is not None:
+            await self.chain_logs.stop()
         for c in self.http_clients:
             await c.aclose()
 
@@ -86,12 +94,18 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
     jup = JupiterClient(jup_http)
     rpc = SolanaRpc(rpc_https)
     config = ConfigStore(db)
+    dhealth = DiscoveryHealth(alert_after_seconds=settings.discovery_alert_after_seconds)
+    pumpportal.source = dhealth.source("pumpportal", "websocket", "PumpPortal WebSocket: Pump.fun creations and migrations")
+    queue = DiscoveryQueue(db)
+    chain_events = ChainEventStore(db, rpc, queue, dhealth, rps=settings.chain_resolver_rps)
+    chain_logs = LogsSubscriber(settings.ws_url, dhealth, chain_events.record) if settings.chain_discovery_enabled else None
     return Services(
         settings=settings, db=db, health=health, config=config, dex=dex, gecko=gecko, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
-        logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal, gecko=gecko, queue=DiscoveryQueue(db)), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
+        logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal, gecko=gecko, queue=queue, health=dhealth), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
         risk=RiskManager(logger), executor=ExecutorAgent(db, logger), paper_broker=PaperBroker(jup),
         http_clients=[dex_http, gecko_http, rug_http, jup_http, *rpc_https], pumpfun=PumpFunChain(rpc),
         funds=FundsManager(settings, db, rpc, logger, config),
+        discovery_health=dhealth, chain_events=chain_events, chain_logs=chain_logs,
     )
 
 

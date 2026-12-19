@@ -39,6 +39,7 @@ export interface Status {
   market_mood?: MarketMood;
   pinned_scalp?: PinnedCoin[];
   paper_model?: PaperModel;
+  discovery_health?: DiscoveryHealth;
 }
 
 export interface PinnedCoin {
@@ -391,4 +392,53 @@ export interface PaperModel {
   swap_failure_pct: number;
   max_price_impact_pct: number;
   partial_fills: string;
+}
+
+export interface DiscoverySource {
+  name: string;
+  kind: "websocket" | "poll";
+  description: string;
+  enabled: boolean;
+  connected: boolean;
+  last_event_at: string | null;
+  events_per_minute: number;
+  events_total: number;
+  processed: number;
+  rejected: number;
+  duplicates: number;
+  api_errors: number;
+  rate_limit_errors: number;
+  reconnects: number;
+  last_error: string | null;
+  alerting: boolean;
+}
+
+export interface DiscoveryHealth {
+  sources: DiscoverySource[];
+  backlog: Record<string, number>;
+  active: number;
+  down: string[];
+}
+
+export interface PerfGroup {
+  trades: number;
+  wins: number;
+  win_rate: number | null;
+  net_pnl_usd: number;
+  gross_pnl_usd: number;
+  fees_usd: number;
+  slippage_usd: number;
+  profit_factor: number | null;
+  avg_hold_minutes: number | null;
+  max_drawdown_usd: number;
+  theoretical: { trades_with_mid_prices: number; pnl_usd: number | null; executable_pnl_same_trades_usd: number | null };
+  assessment: { verdict: string; detail?: string };
+}
+
+export interface PerfAnalysis {
+  overall: PerfGroup;
+  by_profile: Record<string, PerfGroup>;
+  by_entry: Record<string, PerfGroup>;
+  by_exit_reason: Record<string, PerfGroup>;
+  rejections: { profiles: Record<string, { rejected: number; passed_filters: number; rejection_rate: number | null; top_reasons: [string, number][] }> };
 }

@@ -5,6 +5,8 @@ const ALLOWED: RegExp[] = [
   /^positions$/,
   /^logs$/,
   /^performance$/,
+  /^performance\/analysis$/,
+  /^discovery\/health$/,
   /^integrations$/,
   /^config$/,
   /^opportunities\/\d+\/timeline$/,

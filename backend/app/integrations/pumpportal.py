@@ -66,6 +66,7 @@ class PumpPortalClient:
         max_events: int = 250,
     ) -> None:
         self.health = health
+        self.source: Any = None  # optional engine.discovery_health.SourceHealth (connection / events / errors)
         self.ws_url = ws_url
         self._events: deque[dict[str, Any]] = deque(maxlen=max_events)
         self._stopping = asyncio.Event()
@@ -129,6 +130,8 @@ class PumpPortalClient:
                     await ws.send(json.dumps({"method": "subscribeNewToken"}))
                     await ws.send(json.dumps({"method": "subscribeMigration"}))
                     self.health.ok(0)
+                    if self.source is not None:
+                        self.source.on_connect()
                     backoff = 2.0
                     async for raw in ws:
                         if self._stopping.is_set():
@@ -141,10 +144,14 @@ class PumpPortalClient:
                             ev = self.ingest_payload(data)
                             if ev is not None:
                                 self.health.ok(0)
+                                if self.source is not None:
+                                    self.source.event()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self.health.fail(f"{type(exc).__name__}: {exc}"[:200])
+                if self.source is not None:
+                    self.source.on_disconnect(f"{type(exc).__name__}: {exc}"[:200])
                 log.debug("PumpPortal WS error: %s", exc)
             if self._stopping.is_set():
                 break

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { AgentGrid } from "@/components/AgentGrid";
 import { Demo } from "@/components/Demo";
+import { AnalysisPanel, DiscoveryPanel } from "@/components/Discovery";
 import { Hero, PinnedPanel, PositionsPanel, ReviewPanel } from "@/components/Overview";
 import { AnalystPanel, FilterPanel, IntegrationsPanel, LoggerPanel, MarketFlow, PerformancePanel, ProposalsPanel, RiskPanel, ScoutPanel } from "@/components/Panels";
 import { RealAccount } from "@/components/RealAccount";
@@ -63,10 +64,12 @@ export default function Home() {
               <RiskPanel r={data?.risk} positions={data?.positions} />
               <ScoutPanel d={data} onSelect={setSelected} />
               <AgentGrid agents={data?.agents} />
+              <DiscoveryPanel d={data} />
               <IntegrationsPanel rows={data?.integrations} />
             </div>
           </div>
           <PerformancePanel d={data} />
+          <AnalysisPanel />
           <LoggerPanel logs={data?.logs} />
         </>
       )}

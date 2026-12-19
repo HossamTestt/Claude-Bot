@@ -21,7 +21,7 @@ Raydium and Meteora pools are found through GeckoTerminal's new-pools feed, whic
   - DAMM v1: `Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB`
   - DBC: `dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`
 
-**Not implemented:** direct program-log subscription (`logsSubscribe`) per DEX program. It needs a dedicated WebSocket RPC, and the Solana RPC docs could not be read in this session (HTTP 429). No event formats were guessed.
+**Phase 3 update:** direct program-log subscription (`logsSubscribe`) is now implemented for Pump.fun, PumpSwap, Meteora DAMM v2 / DBC and Raydium LaunchLab, with events stored before processing. See REALTIME_DISCOVERY_REPORT.md for what was verified live and what is still not covered (Raydium AMM v4 / CPMM / CLMM, Meteora DLMM / DAMM v1).
 
 ## Persistent queue (`discovery_queue` table, `engine/discovery.py`)
 - **Tracking and dedup.** One row per mint, deduplicated. The row records:

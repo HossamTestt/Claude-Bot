@@ -354,6 +354,33 @@ async def performance(req: Request) -> list[dict[str, Any]]:
                 for m in (await s.execute(select(PerformanceMetric))).scalars()]
 
 
+@router.get("/performance/analysis")
+async def performance_analysis(req: Request, mode: str = "PAPER", days: int = 7) -> dict[str, Any]:
+    """Executable vs theoretical paper results by profile, token age, liquidity, entry type and exit reason, plus rejection stats."""
+    from app.engine.performance import analysis
+
+    if mode not in ("PAPER", "LIVE"):
+        raise HTTPException(400, "mode must be PAPER or LIVE")
+    since = datetime.now(UTC) - timedelta(days=max(1, min(days, 90)))
+    async with sup(req).svc.db.session() as s:
+        return await analysis(s, mode=mode, since=since)
+
+
+@router.get("/discovery/health")
+async def discovery_health(req: Request) -> dict[str, Any]:
+    svc = sup(req).svc
+    out: dict[str, Any] = svc.discovery_health.snapshot() if svc.discovery_health is not None else {"sources": []}
+    if svc.chain_events is not None:
+        out["chain_events"] = {"stats": dict(svc.chain_events.stats),
+                               "last_hour": await svc.chain_events.summary(datetime.now(UTC) - timedelta(hours=1))}
+        out["chain_ws"] = {"enabled": svc.chain_logs is not None, "url_host": svc.settings.ws_url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]}
+    out["market_validation"] = dict(svc.scout.validation_stats)
+    out["coverage_note"] = ("On-chain: Pump.fun create/migrate, PumpSwap create_pool, Meteora DAMM v2 pool init, Meteora DBC migration, "
+                            "Raydium LaunchLab init. Raydium AMM/CPMM/CLMM and Meteora DLMM via GeckoTerminal polling only. "
+                            "Not every Solana token is discovered.")
+    return out
+
+
 @router.get("/integrations")
 async def integrations(req: Request) -> list[dict[str, Any]]:
     svc = sup(req).svc

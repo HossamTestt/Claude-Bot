@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# separate verification builds (NEXT_DIST_DIR)
+/.next-*/

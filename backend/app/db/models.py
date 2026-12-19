@@ -346,3 +346,27 @@ class DiscoveredToken(Base):
     last_eval_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     evaluations: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str | None] = mapped_column(Text)
+    validation: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # cross-source market data check (engine/market_validation.py)
+
+
+class ChainEvent(Base):
+    """An on-chain discovery event (logsSubscribe hit), stored BEFORE it is processed so nothing is lost on a crash.
+
+    status: RECEIVED (stored, not resolved yet) | RESOLVED (mint found, queued for discovery) | REJECTED (resolved, unusable:
+            reason in `error`) | FAILED (could not fetch the transaction after the retries)."""
+    __tablename__ = "chain_events"
+    __table_args__ = (UniqueConstraint("signature", "adapter", "instruction", name="uq_chain_event"),
+                      Index("ix_chain_events_status_received", "status", "received_at"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signature: Mapped[str] = mapped_column(String(100))
+    adapter: Mapped[str] = mapped_column(String(32))
+    instruction: Mapped[str] = mapped_column(String(64))
+    slot: Mapped[int | None] = mapped_column(Integer)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(16), default="RECEIVED")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    mint: Mapped[str | None] = mapped_column(String(64), index=True)
+    pool_address: Mapped[str | None] = mapped_column(String(64))
+    block_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)

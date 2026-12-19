@@ -180,3 +180,32 @@ describe("account label", () => {
     expect(accountLabel(d)).toBe("Wallet value (real money)");
   });
 });
+
+describe("Discovery and analysis panels", () => {
+  it("lists every source and warns when one is not delivering", async () => {
+    const { DiscoveryPanel } = await import("./Discovery");
+    const d = dashboard();
+    const src = { kind: "websocket" as const, description: "", enabled: true, last_event_at: null, events_per_minute: 0, events_total: 0, processed: 0,
+      rejected: 0, duplicates: 0, api_errors: 0, rate_limit_errors: 0, reconnects: 2, last_error: "closed" };
+    d.status.discovery_health = { active: 1, down: ["chain:pump"], backlog: { chain_events_unprocessed: 4 },
+      sources: [{ ...src, name: "chain:pump", connected: false, alerting: true }, { ...src, name: "pumpportal", connected: true, alerting: false, events_per_minute: 31 }] };
+    render(<DiscoveryPanel d={d} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("chain:pump");
+    expect(screen.getByText("31")).toBeInTheDocument();
+    expect(screen.getByText(/chain events unprocessed 4/)).toBeInTheDocument();
+  });
+
+  it("shows simulated next to theoretical results and refuses to judge a small sample", async () => {
+    const { AnalysisPanel } = await import("./Discovery");
+    const g = { trades: 3, wins: 1, win_rate: 0.333, net_pnl_usd: -1.2, gross_pnl_usd: -1, fees_usd: 0.2, slippage_usd: 0.1, profit_factor: 0.5,
+      avg_hold_minutes: 12, max_drawdown_usd: 2, theoretical: { trades_with_mid_prices: 2, pnl_usd: 0.4, executable_pnl_same_trades_usd: -0.8 },
+      assessment: { verdict: "insufficient_sample" } };
+    const body = { overall: g, by_profile: { NEW_POOL: g }, by_entry: {}, by_exit_reason: {},
+      rejections: { profiles: { DEX_SCALPING: { rejected: 9, passed_filters: 1, rejection_rate: 0.9, top_reasons: [["liquidity # < #", 7]] } } } };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(body), { status: 200 }));
+    render(<AnalysisPanel />);
+    expect(await screen.findByText("NEW_POOL")).toBeInTheDocument();
+    expect(screen.getAllByText("too few trades to judge").length).toBe(2);
+    expect(screen.getByText(/9 rejected, 1 passed/)).toBeInTheDocument();
+  });
+});
