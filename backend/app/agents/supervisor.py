@@ -295,6 +295,7 @@ class Supervisor(BaseAgent):
     # ------------------------------------------------------------------ recovery
     async def reconcile(self) -> None:
         """Crash recovery: resolve orders left PENDING/SUBMITTED and positions left CLOSING."""
+        confirmed: list[int] = []  # logged after the session closes (one SQLite writer at a time)
         async with self.svc.db.session() as s:
             pending = list((await s.execute(select(Order).where(Order.status.in_(("PENDING", "SUBMITTED"))))).scalars())
             for o in pending:
@@ -312,7 +313,7 @@ class Supervisor(BaseAgent):
                     st = await self.svc.rpc.signature_status(txs[-1].signature)
                 if st and not st.get("err") and st.get("confirmationStatus") in ("confirmed", "finalized"):
                     o.error = "confirmed on-chain after restart — MANUAL REVIEW: verify position record"
-                    await self.svc.logger.risk_event("ORDER_RECONCILE", "CRITICAL", f"Order {o.id} confirmed after restart; review position", data={"order_id": o.id})
+                    confirmed.append(o.id)
                 elif st and st.get("err"):
                     o.status = "FAILED"
                     txs[-1].status = "FAILED"
@@ -323,6 +324,8 @@ class Supervisor(BaseAgent):
                 if unresolved is None:
                     p.status = "OPEN"  # no sell can have landed: the exit is re-attempted by the monitor
                 # else: a sell is in flight with an unknown outcome -> resolve_pending_exits() decides, never a second sell
+        for oid in confirmed:
+            await self.svc.logger.risk_event("ORDER_RECONCILE", "CRITICAL", f"Order {oid} confirmed after restart; review position", data={"order_id": oid})
         if pending or closing:
             await self.svc.logger.log("WARNING", self.name, "reconcile", f"Recovered {len(pending)} orders and {len(closing)} closing positions")
 
@@ -1047,6 +1050,10 @@ class Supervisor(BaseAgent):
             if opens:
                 prices = await self._fetch_prices(sorted({p.token.mint for p in opens}))
                 exec_px, liq = await self._snipe_exit_data([p for p in opens if p.strategy == Strategy.SNIPE.value])
+                # Logged after the session closes: the logger writes on its own connection, and SQLite allows one writer, so
+                # logging in here waited out the 30 s lock timeout, lost the entry and froze every stop meanwhile.
+                stale: list[tuple[str, int]] = []
+                activated: list[tuple[str, int]] = []
                 async with self.svc.db.session() as s:
                     for p0 in opens:
                         p = await s.get(Position, p0.id)
@@ -1057,7 +1064,7 @@ class Supervisor(BaseAgent):
                         if price is None:
                             since = self.price_fail_since.setdefault(p.id, now)
                             if (now - since).total_seconds() > cfg.stale_data_seconds:
-                                await self.svc.logger.risk_event("STALE_PRICE", "CRITICAL", f"No price for {p0.token.symbol} for {(now - since).total_seconds():.0f}s — stops cannot be evaluated", p.id)
+                                stale.append((f"No price for {p0.token.symbol} for {(now - since).total_seconds():.0f}s — stops cannot be evaluated", p.id))
                             continue
                         self.price_fail_since.pop(p.id, None)
                         p.last_price_usd, p.last_price_at = mid or price, now
@@ -1068,12 +1075,17 @@ class Supervisor(BaseAgent):
                             strategy=p.strategy or Strategy.STANDARD.value, profile=p.profile, entry_liquidity_usd=p.entry_liquidity_usd),
                             price, cfg, now, liquidity_usd=liq.get(p.id), volatility_pct=self._volatility(p.id, price) if snipe_pos else None)
                         if upd.trailing_active and not p.trailing_active:
-                            await self.svc.logger.log("INFO", "RISK", "trailing_activated", f"{p0.token.symbol}: trailing stop activated at ${price:.8g}", {"position_id": p.id})
+                            activated.append((f"{p0.token.symbol}: trailing stop activated at ${price:.8g}", p.id))
                         p.high_water_price_usd, p.trailing_active, p.trailing_stop_price_usd = upd.high_water, upd.trailing_active, upd.trailing_stop_price
                         if upd.exit_reason:
                             exits.append((p.id, upd.exit_reason, mid or price))
-            for pid, reason, price in exits:
+            for pid, reason, price in exits:  # exits first: nothing may delay a stop
                 await self.close_position(pid, reason, price)
+            if opens:
+                for msg, pid in stale:
+                    await self.svc.logger.risk_event("STALE_PRICE", "CRITICAL", msg, pid)
+                for msg, pid in activated:
+                    await self.svc.logger.log("INFO", "RISK", "trailing_activated", msg, {"position_id": pid})
             # circuit breakers on the active mode
             mode = (self.execution_broker() or self.svc.paper_broker).mode
             try:

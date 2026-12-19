@@ -194,6 +194,7 @@ async def manual_buy(sup: Supervisor, a: Analysis, size_usd: float, by: str = "T
 
     token_id, snap_id, opp_id = await sup._persist_candidate(a.candidate)
     sec = a.security
+    ana = await sup.svc.analyst.analyse(a.candidate, sec, cfg, [])  # before the session: it records an agent run on its own connection
     async with sup.svc.db.session() as s:
         chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
                             verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
@@ -205,7 +206,6 @@ async def manual_buy(sup: Supervisor, a: Analysis, size_usd: float, by: str = "T
         opp = await s.get(Opportunity, opp_id)
         opp.security_check_id = chk.id
         await lifecycle.transition(s, opp, State.FILTER_PASSED, "MANUAL", {"manual": True, "soft_issues": a.soft[:8]})
-        ana = await sup.svc.analyst.analyse(a.candidate, sec, cfg, [])
         ar = AnalysisResult(token_id=token_id, snapshot_id=snap_id, score=ana.score, tier=ana.tier.value, confidence=ana.confidence,
                             factors={f.name: f.model_dump() for f in ana.factors}, explanation=ana.explanation, warnings=ana.warnings,
                             ai_review=ana.ai_review)
