@@ -360,6 +360,12 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             </div>
           </details>
 
+          {msg && (
+            <div className={`rounded border px-3 py-2 text-[13px] ${msg.ok ? "border-emerald-500/40 bg-emerald-500/10 text-up" : "border-red-500/40 bg-red-500/10 text-down"}`} role="status">
+              {msg.text}
+            </div>
+          )}
+
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {SECTIONS.map((s) => (
               <fieldset key={s.title} className="space-y-1.5">
