@@ -1,27 +1,42 @@
 """GeckoTerminal public API client for Solana pool OHLCV candles (no API key required)."""
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from datetime import UTC, datetime
 
 from app.engine.discovery import DiscoveryEvent
 from app.engine.technicals import Candle
-from app.integrations.http import HttpClient
+from app.integrations.http import HttpClient, IntegrationError
 
 
 class GeckoTerminalClient:
     def __init__(self, http: HttpClient) -> None:
         self.http = http
+        self.cache_ttl_s = 30.0  # 1-minute candles: re-reading them more often adds nothing
+        self._cache: dict[tuple[str, str, int, int], tuple[float, list[Candle]]] = {}
+        self._blocked_until = 0.0
 
     async def ohlcv(self, pair_address: str, timeframe: str = "minute", aggregate: int = 1, limit: int = 60) -> list[Candle]:
         """Fetch OHLCV candles sorted oldest -> newest."""
         if not pair_address:
             return []
-        data: dict[str, Any] = await self.http.get(
-            f"/api/v2/networks/solana/pools/{pair_address}/ohlcv/{timeframe}",
-            params={"aggregate": aggregate, "limit": limit},
-        )
+        key, now = (pair_address, timeframe, aggregate, limit), time.monotonic()
+        hit = self._cache.get(key)
+        if hit and now - hit[0] < self.cache_ttl_s:
+            return hit[1]
+        if now < self._blocked_until:
+            raise IntegrationError("geckoterminal", "rate limited, pausing chart requests", 429)
+        try:
+            data: dict[str, Any] = await self.http.get(
+                f"/api/v2/networks/solana/pools/{pair_address}/ohlcv/{timeframe}",
+                params={"aggregate": aggregate, "limit": limit},
+            )
+        except IntegrationError as e:
+            if e.status == 429:  # asking again right away only prolongs the block
+                self._blocked_until = time.monotonic() + 30
+            raise
         raw = (((data or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
         candles: list[Candle] = []
         for row in raw:
@@ -39,6 +54,9 @@ class GeckoTerminalClient:
             except (TypeError, ValueError):
                 continue
         candles.sort(key=lambda x: x.t)
+        self._cache = {k: v for k, v in self._cache.items() if now - v[0] < self.cache_ttl_s}
+        if candles:
+            self._cache[key] = (time.monotonic(), candles)
         return candles
 
     async def new_pool_events(self, pages: int = 1) -> list[DiscoveryEvent]:

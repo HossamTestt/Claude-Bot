@@ -1,10 +1,14 @@
+"use client";
+
+import { useState } from "react";
 import { usd } from "@/lib/format";
 
-/** Lightweight SVG equity curve built only from persisted portfolio snapshots. */
-export function EquityCurve({ points, height = 110 }: { points: { t: string | null; equity: number }[]; height?: number }) {
+/** Account value over time, built only from persisted portfolio snapshots. Point at it to read a value. */
+export function EquityCurve({ points, height = 130 }: { points: { t: string | null; equity: number }[]; height?: number }) {
+  const [hover, setHover] = useState<number | null>(null);
   if (points.length < 2) {
     return (
-      <div className="flex h-[110px] items-center justify-center rounded border border-dashed border-line text-[13px] text-faint">
+      <div className="flex items-center justify-center rounded-lg bg-ink-800/60 px-4 text-center text-[13px] text-muted" style={{ height }}>
         Equity curve appears after ≥2 portfolio snapshots (taken every 30s while the bot runs).
       </div>
     );
@@ -17,23 +21,33 @@ export function EquityCurve({ points, height = 110 }: { points: { t: string | nu
   const x = (i: number) => (i / (points.length - 1)) * w;
   const y = (v: number) => height - 8 - ((v - min) / span) * (height - 16);
   const d = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.equity).toFixed(1)}`).join(" ");
-  const up = ys[ys.length - 1] >= ys[0];
-  const stroke = up ? "#22d3ee" : "#ef4444";
+  const h = hover === null ? null : points[Math.min(hover, points.length - 1)];
+  const left = hover === null ? 0 : (Math.min(hover, points.length - 1) / (points.length - 1)) * 100;
   return (
-    <figure className="relative" aria-label={`Equity curve from ${usd(ys[0])} to ${usd(ys[ys.length - 1])}`}>
-      <svg viewBox={`0 0 ${w} ${height}`} className="h-[110px] w-full" preserveAspectRatio="none" role="img">
-        <defs>
-          <linearGradient id="eqfill" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
-            <stop offset="100%" stopColor={stroke} stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path d={`${d} L${w},${height} L0,${height} Z`} fill="url(#eqfill)" />
-        <path d={d} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
-      </svg>
-      <figcaption className="num pointer-events-none absolute top-1 right-2 text-right text-[12px] text-muted">
-        <div>hi {usd(max)}</div>
-        <div>lo {usd(min)}</div>
+    <figure aria-label={`Equity curve from ${usd(ys[0])} to ${usd(ys[ys.length - 1])}`}>
+      <div className="relative" style={{ height }}
+        onPointerMove={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setHover(Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1))) * (points.length - 1)));
+        }}
+        onPointerLeave={() => setHover(null)}>
+        <svg viewBox={`0 0 ${w} ${height}`} className="h-full w-full" preserveAspectRatio="none" aria-hidden>
+          <line x1="0" x2={w} y1={y(ys[0])} y2={y(ys[0])} stroke="var(--color-faint)" strokeWidth="1" strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+          <path d={d} fill="none" stroke="var(--color-cyanx)" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        </svg>
+        {h && (
+          <>
+            <div className="pointer-events-none absolute inset-y-0 w-px bg-muted/60" style={{ left: `${left}%` }} />
+            <div className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyanx ring-2 ring-ink-850" style={{ left: `${left}%`, top: y(h.equity) }} />
+            <div className="num pointer-events-none absolute top-0 rounded-md bg-ink-700 px-2 py-1 text-[13px] whitespace-nowrap text-bone"
+              style={left > 60 ? { right: `calc(${100 - left}% + 10px)` } : { left: `calc(${left}% + 10px)` }}>
+              {usd(h.equity)}{h.t && <span className="ml-2 text-muted">{new Date(h.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>}
+            </div>
+          </>
+        )}
+      </div>
+      <figcaption className="num mt-1.5 flex flex-wrap justify-between gap-x-4 text-[13px] text-faint">
+        <span>Started at {usd(ys[0])} (dashed line)</span><span>Low {usd(min)}, high {usd(max)}</span>
       </figcaption>
     </figure>
   );

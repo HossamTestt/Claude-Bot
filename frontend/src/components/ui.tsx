@@ -16,8 +16,8 @@ export function Panel({ title, note, right, children, className = "", bodyClass 
     <section className={`panel flex min-h-0 flex-col ${className}`} aria-label={title}>
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 pt-4 pb-3">
         <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-bone">{title}</h2>
-          {note && <p className="mt-0.5 text-[13px] text-muted">{note}</p>}
+          <h2 className="text-[17px] font-semibold text-bone">{title}</h2>
+          {note && <p className="mt-0.5 max-w-[80ch] text-[14px] text-muted">{note}</p>}
         </div>
         {right}
       </header>
@@ -37,39 +37,35 @@ export function Stat({ label, value, tone, sub }: { label: string; value: ReactN
   );
 }
 
+const GOOD = "bg-up/15 text-up", BAD = "bg-down/15 text-down", WARN = "bg-caution/15 text-caution", INFO = "bg-cyanx/15 text-cyanx";
 const BADGE: Record<string, string> = {
-  PASS: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  REJECT: "border-red-500/40 bg-red-500/10 text-red-300",
-  REVIEW: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  OK: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  IDLE: "border-sky-500/40 bg-sky-500/10 text-sky-300",
-  RUNNING: "border-cyan-400/50 bg-cyan-400/10 text-cyan-200",
-  ERROR: "border-red-500/40 bg-red-500/10 text-red-300",
-  DOWN: "border-red-500/40 bg-red-500/10 text-red-300",
-  DEGRADED: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  UNCONFIGURED: "border-slate-500/40 bg-slate-500/10 text-slate-400",
-  UNKNOWN: "border-slate-500/40 bg-slate-500/10 text-slate-400",
-  STOPPED: "border-slate-500/40 bg-slate-500/10 text-slate-400",
-  HALTED: "border-red-500/50 bg-red-500/15 text-red-300",
-  PAPER: "border-cyan-400/50 bg-cyan-400/10 text-cyan-200",
-  APPROVAL: "border-amber-400/50 bg-amber-400/10 text-amber-200",
-  LIVE: "border-red-500/60 bg-red-500/15 text-red-200",
-  HIGH_PRIORITY: "border-fuchsia-400/50 bg-fuchsia-500/10 text-fuchsia-200",
-  OPPORTUNITY: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  WATCHLIST: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  FILLED: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-  FAILED: "border-red-500/40 bg-red-500/10 text-red-300",
-  SUBMITTED: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  OPEN: "border-cyan-400/50 bg-cyan-400/10 text-cyan-200",
-  CLOSED: "border-slate-500/40 bg-slate-500/10 text-slate-300",
+  PASS: GOOD, OK: GOOD, OPPORTUNITY: GOOD, HIGH_PRIORITY: GOOD, FILLED: GOOD,
+  REJECT: BAD, ERROR: BAD, DOWN: BAD, HALTED: BAD, FAILED: BAD, LIVE: BAD,
+  REVIEW: WARN, DEGRADED: WARN, APPROVAL: WARN, WATCHLIST: WARN, SUBMITTED: WARN,
+  IDLE: INFO, RUNNING: INFO, PAPER: INFO, OPEN: INFO,
 };
+
+/** "HIGH_PRIORITY" reads as "High priority". */
+export const humanize = (s: string) => (s.charAt(0).toUpperCase() + s.slice(1).toLowerCase()).replaceAll("_", " ");
 
 export function Badge({ children, kind }: { children: ReactNode; kind?: string }) {
   const k = kind ?? (typeof children === "string" ? children : "");
   return (
-    <span className={`inline-flex items-center rounded-full border px-2 py-px text-[11px] font-medium whitespace-nowrap ${BADGE[k] ?? "border-slate-600/50 bg-slate-500/10 text-slate-300"}`}>
-      {children}
+    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium whitespace-nowrap ${BADGE[k] ?? "bg-ink-700 text-muted"}`}>
+      {typeof children === "string" && /^[A-Z_ ]+$/.test(children) ? humanize(children) : children}
     </span>
+  );
+}
+
+/** A small set of views of the same panel. */
+export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
+  return (
+    <div role="group" aria-label={label} className="flex rounded-lg bg-ink-950 p-0.5 text-[13px]">
+      {options.map(([v, text]) => (
+        <button key={v} type="button" aria-pressed={v === value} onClick={() => onChange(v)}
+          className={`rounded-md px-3 py-1 font-medium ${v === value ? "bg-ink-700 text-bone" : "text-muted hover:text-bone"}`}>{text}</button>
+      ))}
+    </div>
   );
 }
 

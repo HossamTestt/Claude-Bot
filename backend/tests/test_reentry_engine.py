@@ -91,7 +91,7 @@ async def test_saved_settings_are_never_overwritten_by_a_preset(db):
     t = store.trading
     assert (t.max_position_usd, t.snipe_position_pct, t.snipe_max_open_positions) == (250, 5, 5)
     assert [p.value for p in t.snipe_profiles] == ["DEX_SCALPING"]  # the user's choice, even a narrow one, is kept
-    assert store.migration_log == []
+    assert len(store.migration_log) == 1 and "scalp-v2" in store.migration_log[0]  # only adds the new PAPER rules
     assert store.runtime["preset_applied"].endswith(":retired")  # the old automatic presets can never fire again
 
 

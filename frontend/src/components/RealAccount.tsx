@@ -56,7 +56,7 @@ export function RealAccount({ status, intervalMs = 15000 }: { status: Status | u
 
   return (
     <Panel title="Real account (real money)" note="SOL in the bot wallet: what you deposited. Demo and paper trades never touch it."
-      right={<span className={`rounded-full border px-2.5 py-0.5 text-[12px] ${live ? "border-down/50 text-down" : "border-line text-muted"}`}>{badge}</span>}>
+      right={<span className={`text-[13px] ${live ? "font-semibold text-down" : "text-muted"}`}>{badge}</span>}>
       {err && !f ? <p className="text-[13px] text-muted" role="status">Wallet balance unavailable ({err}).</p>
         : !f ? <Empty>Loading…</Empty>
         : !f.wallet_configured ? (
@@ -64,7 +64,7 @@ export function RealAccount({ status, intervalMs = 15000 }: { status: Status | u
         ) : (
           <div className="grid gap-x-10 gap-y-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
             <div>
-              <div className="num text-4xl font-light text-bone" aria-label="Wallet balance">{f.balance_sol === null ? "n/a" : sol(f.balance_sol)}</div>
+              <div className="num text-3xl font-semibold text-bone" aria-label="Wallet balance">{f.balance_sol === null ? "n/a" : sol(f.balance_sol)}</div>
               <div className="num mt-1 text-[14px] text-muted">{f.balance_sol !== null && px ? `≈ ${usd(f.balance_sol * px)}` : "USD value unavailable"}</div>
               {f.error && <p className="mt-2 text-[13px] text-down" role="status">Balance read failed: {f.error}</p>}
               <dl className="mt-4 grid grid-cols-2 gap-4">

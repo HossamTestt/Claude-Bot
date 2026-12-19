@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { ago, pct, price, signedUsd, usd } from "@/lib/format";
-import type { Dashboard, MarketMood, PositionRow, ReviewRow } from "@/lib/types";
+import type { Dashboard, FlowRow, MarketMood, PositionRow, ReviewRow, WaitingEntry } from "@/lib/types";
 import { CoinLink } from "./TokenDetailModal";
 import { Empty, Panel } from "./ui";
 
@@ -13,15 +13,18 @@ export const PROFILE_LABEL: Record<string, string> = {
   PUMP_FUN_EARLY_LAUNCH: "Pump.fun launch",
   PUMPSWAP_DEX: "PumpSwap",
   DEX_SCALPING: "DEX scalp",
+  NEW_POOL: "New pool",
   SNIPE: "Snipe",
   STANDARD: "Standard",
 };
 
-const EXIT_LABEL: Record<string, string> = {
+export const EXIT_LABEL: Record<string, string> = {
   TAKE_PROFIT: "Take profit",
   TRAILING_STOP: "Trailing stop",
   STOP_LOSS: "Stop loss",
   MAX_HOLD: "Time limit",
+  BREAKEVEN_STOP: "Stop at entry price",
+  STALLED: "Going nowhere",
   LIQUIDITY_DROP: "Liquidity collapsed",
   MANUAL: "Closed by you",
   EMERGENCY: "Emergency stop",
@@ -41,14 +44,14 @@ export function accountLabel(d: Dashboard | null): string {
 export function Hero({ d }: { d: Dashboard | null }) {
   const pf = d?.portfolio;
   return (
-    <section className="grid gap-x-10 gap-y-8 px-1 py-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]" aria-label="Summary">
+    <section className="grid gap-x-10 gap-y-8 pt-2 pb-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]" aria-label="Summary">
       <div>
-        <div className="text-[13px] text-muted">{accountLabel(d)}</div>
-        <div className="num mt-1 text-5xl font-light text-bone">{pf?.unavailable ? "n/a" : usd(pf?.equity_usd)}</div>
+        <div className="text-[15px] text-muted">{accountLabel(d)}</div>
+        <div className="wide mt-1 text-[clamp(44px,6vw,68px)] leading-none font-semibold text-bone">{pf?.unavailable ? "n/a" : usd(pf?.equity_usd)}</div>
         {pf?.unavailable ? (
           <p className="mt-3 text-[13px] text-down">Account value unavailable ({pf.unavailable}).</p>
         ) : (
-          <dl className="mt-5 grid grid-cols-3 gap-4 text-[13px]">
+          <dl className="mt-6 flex flex-wrap gap-x-9 gap-y-3 text-[14px]">
             <div><dt className="text-muted">Open trades</dt><dd className={`num mt-0.5 text-lg ${tone(pf?.unrealized_pnl_usd)}`}>{signedUsd(pf?.unrealized_pnl_usd)}</dd></div>
             <div><dt className="text-muted">Closed today</dt><dd className={`num mt-0.5 text-lg ${tone(pf?.realized_today_usd)}`}>{signedUsd(pf?.realized_today_usd)}</dd></div>
             <div><dt className="text-muted">Cash</dt><dd className="num mt-0.5 text-lg text-bone">{usd(pf?.cash_usd)}</dd></div>
@@ -83,10 +86,9 @@ export function MoodStrip({ m }: { m: MarketMood | undefined }) {
   return (
     <div aria-label="Market mood">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-        <div className="text-[13px] text-muted">Market mood</div>
-        {m?.at && <div className="text-[12px] text-faint">updated {ago(m.at)}</div>}
+        <div className="text-[15px] text-muted">Market mood: <span className={`font-semibold ${MOOD[m?.mood ?? "UNKNOWN"].cls}`}>{MOOD[m?.mood ?? "UNKNOWN"].word}</span></div>
+        {m?.at && <div className="text-[13px] text-faint">updated {ago(m.at)}</div>}
       </div>
-      <div className={`mt-1 text-2xl font-medium ${MOOD[m?.mood ?? "UNKNOWN"].cls}`}>{MOOD[m?.mood ?? "UNKNOWN"].word}</div>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="mt-3 h-[72px] w-full" role="img"
         aria-label={changes.length ? `${changes.length} coins from the latest scan, sorted by 1-hour change` : "no coins scanned yet"}>
         <line x1="0" x2={W} y1={mid} y2={mid} stroke="var(--color-line)" strokeWidth="1" />
@@ -99,9 +101,9 @@ export function MoodStrip({ m }: { m: MarketMood | undefined }) {
           );
         })}
       </svg>
-      <div className="mt-1 flex justify-between text-[12px] text-faint"><span>falling hardest</span><span>rising most</span></div>
-      <p className="mt-3 text-[14px] text-bone">{m && m.mood !== "UNKNOWN" ? `${capital(m.reason)}.` : m ? `${capital(m.reason)}.` : "Waiting for the first scan."}</p>
-      <p className="mt-1 text-[13px] text-muted">{effect}</p>
+      <div className="mt-1 flex justify-between text-[13px] text-faint"><span>falling hardest</span><span>rising most</span></div>
+      <p className="mt-3 text-[15px] text-bone">{m && m.mood !== "UNKNOWN" ? `${capital(m.reason)}.` : m ? `${capital(m.reason)}.` : "Waiting for the first scan."}</p>
+      <p className="mt-0.5 text-[14px] text-muted">{effect}</p>
     </div>
   );
 }
@@ -109,7 +111,29 @@ export function MoodStrip({ m }: { m: MarketMood | undefined }) {
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ------------------------------------------------------------------ open positions as stop → target rails
-export function PositionsPanel({ rows, onChanged, onOpen }: { rows: PositionRow[] | undefined; onChanged: () => void; onOpen?: OpenCoin }) {
+/** Coins with a buy signal that the bot holds back until the price dips and turns up. */
+function WaitingList({ rows, flow, onOpen }: { rows: WaitingEntry[]; flow?: FlowRow[]; onOpen?: OpenCoin }) {
+  return (
+    <div className="mt-4 border-t border-line pt-4">
+      <h3 className="text-[14px] font-medium text-bone">Waiting for a dip before buying</h3>
+      <ul className="mt-2 space-y-1.5 text-[14px]">
+        {rows.map((w) => {
+          const symbol = flow?.find((r) => r.mint === w.mint)?.symbol ?? null;
+          return (
+            <li key={w.mint} className="num flex flex-wrap items-baseline gap-x-4">
+              <CoinLink mint={w.mint} symbol={symbol ?? w.mint.slice(0, 6)} onOpen={onOpen} className="font-medium text-bone" />
+              <span className="text-muted">{pct((w.last_price_usd / w.signal_price_usd - 1) * 100, 1, true)} since the signal</span>
+              <span className="text-muted">{pct((1 - w.low_usd / w.high_usd) * 100, 1)} dip so far</span>
+              <span className="ml-auto text-faint">{ago(w.since)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+export function PositionsPanel({ rows, waiting, flow, onChanged, onOpen }: { rows: PositionRow[] | undefined; waiting?: WaitingEntry[]; flow?: FlowRow[]; onChanged: () => void; onOpen?: OpenCoin }) {
   const [busy, setBusy] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
   async function close(id: number) {
@@ -126,13 +150,14 @@ export function PositionsPanel({ rows, onChanged, onOpen }: { rows: PositionRow[
     }
   }
   return (
-    <Panel title="Open positions" note={rows && rows.length > 0 ? `${rows.length} open, each shown between its stop and its target` : undefined}>
+    <Panel title="Open trades" note={rows && rows.length > 0 ? "Each one sits between its stop and its target" : undefined}>
       {err && <div className="mb-3 text-[13px] text-down" role="alert">{err}</div>}
-      {!rows ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No open positions. The bot opens one when a coin passes every check.</Empty> : (
+      {!rows ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No open trades. The bot opens one when a coin passes every check.</Empty> : (
         <ul className="divide-y divide-line">
           {rows.map((p) => <PositionRail key={p.id} p={p} busy={busy === p.id} onClose={() => close(p.id)} onOpen={onOpen} />)}
         </ul>
       )}
+      {waiting && waiting.length > 0 && <WaitingList rows={waiting} flow={flow} onOpen={onOpen} />}
     </Panel>
   );
 }
@@ -151,11 +176,12 @@ function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: bool
         {(p.profile || p.strategy) && <span className="text-[13px] text-ai">{PROFILE_LABEL[p.profile ?? p.strategy ?? ""] ?? p.profile}</span>}
         <span className="text-[13px] text-faint">{usd(p.cost_usd)} opened {ago(p.opened_at)}</span>
         {p.trailing_active && <span className="text-[13px] text-cyanx">trailing stop on</span>}
+        {p.partial_at && <span className="text-[13px] text-cyanx">part sold for {usd(p.partial_proceeds_usd)}</span>}
         <span className={`num ml-auto text-[15px] font-medium ${tone(p.unrealized_pnl_usd)}`}>
           {signedUsd(p.unrealized_pnl_usd)} <span className="text-[13px]">{pct(p.unrealized_pnl_pct, 1, true)}</span>
         </span>
         <button disabled={busy || p.status !== "OPEN"} onClick={onClose}
-          className="rounded-md border border-line px-2.5 py-1 text-[12px] text-muted hover:border-down/60 hover:text-down disabled:opacity-40">
+          className="rounded-md bg-ink-800 px-3 py-1.5 text-[13px] text-bone hover:bg-ink-700 disabled:opacity-40">
           Close
         </button>
       </div>
@@ -168,7 +194,7 @@ function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: bool
           <div className="absolute -top-1.5 h-5 w-5 -translate-x-1/2 rounded-full border-2 border-ink-850 bg-bone" style={{ left: at(now) }} title={`now ${price(now)}`} />
         )}
       </div>
-      <div className="num mt-2 flex justify-between text-[12px]">
+      <div className="num mt-2.5 flex flex-wrap justify-between gap-x-3 text-[13px]">
         <span className="text-down">{p.trailing_active ? "Trailing stop" : "Stop"} {price(stop)}</span>
         <span className="text-faint">Entry {price(p.entry_price_usd)}{now !== null ? `, now ${price(now)}` : ""}</span>
         <span className="text-up">Target {price(target)}</span>
@@ -272,13 +298,13 @@ export function PinnedPanel({ d, onChanged, onOpen }: { d: Dashboard | null; onC
 
   return (
     <Panel title="Coins you picked to scalp"
-      note="Paste an address, or open a coin and press Scalp this coin. The bot buys a healthy pullback that bounces; every safety check and limit still applies.">
+      note="The bot buys a healthy pullback that bounces. Every safety check and limit still applies.">
       <form onSubmit={add} className="flex gap-2">
         <label htmlFor="pin-mint" className="sr-only">Coin address</label>
         <input id="pin-mint" value={mint} onChange={(e) => setMint(e.target.value)} placeholder="Coin address" spellCheck={false} autoComplete="off"
           className="min-w-0 flex-1 rounded-lg border border-line bg-ink-950 px-3 py-2 text-[13px] text-bone placeholder:text-faint focus:border-neon/70 focus:outline-none" />
         <button type="submit" disabled={busy || !snipe || !mint.trim()}
-          className="rounded-lg bg-neon px-3.5 py-2 text-[13px] font-medium text-ink-950 hover:bg-neon/90 disabled:opacity-40">
+          className="rounded-lg bg-neon px-3.5 py-2 text-[14px] font-medium text-ink-950 hover:brightness-110 disabled:opacity-40">
           Scalp it
         </button>
       </form>

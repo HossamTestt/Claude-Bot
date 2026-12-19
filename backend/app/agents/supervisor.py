@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from app.agents.base import AgentStatus, BaseAgent
-from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filters, dex_profile_signal
+from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filters, dex_profile_signal, flow_precheck
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
@@ -33,13 +33,14 @@ from app.db.models import (
     TradeProposal,
     Transaction,
 )
-from app.engine import lifecycle
+from app.engine import entry_timing, lifecycle
 from app.engine.brokers import Fill, LiveBroker
 from app.engine.launch import LaunchTracker, TrackedLaunch, curve_issues, evaluate_launch, is_terminal
 from app.engine.lifecycle import State
 from app.engine.mood import MarketMood, Mood
-from app.engine.portfolio import metrics_from_closed, paper_account, portfolio_state, position_value
+from app.engine.portfolio import metrics_from_closed, open_pnl, paper_account, portfolio_state, position_value
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
+from app.engine.signal_lab import SignalLab
 from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
@@ -53,6 +54,7 @@ from app.services import Services
 log = logging.getLogger(__name__)
 
 LIVE_CONFIRMATION_PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS"
+PARTIAL_REASON = "PARTIAL_TP"
 DEMO_MIN_BALANCE_USD = 10.0
 DEMO_MAX_BALANCE_USD = 1_000_000.0
 DEMO_MAX_HOURS = 48.0
@@ -124,6 +126,8 @@ class Supervisor(BaseAgent):
         self._launches_restored = False
         self._last_chain_prune: datetime | None = None
         self.mood = MarketMood()  # breadth of the scanned market (engine/mood.py)
+        self.lab = SignalLab(svc.db)  # follows the price after every signal (engine/signal_lab.py)
+        self.armed: dict[str, entry_timing.ArmedEntry] = {}  # coins with a signal, waiting for a better entry
         self.pinned_notes: dict[str, dict[str, str]] = {}  # coin you picked → last decision, shown on the dashboard
         self.launch_stats: dict[str, int] = {"tracked": 0, "snapshots": 0, "evaluated": 0, "qualified": 0}
         self._exec_prices: dict[int, deque[float]] = {}  # recent executable prices per open SNIPE position (volatility)
@@ -131,11 +135,14 @@ class Supervisor(BaseAgent):
             svc.funds.notify = self.notify  # deposit / withdrawal alerts reach Telegram
 
     MAX_EXEC_FAIL_STREAK = 3
+    EXIT_DATA_TIMEOUT_S = 6.0  # a slow API must not hold up the stops: fall back to the next price source
+    MIN_PARTIAL_USD = 2.0  # below this a separate sell is not worth its fee
+    MAX_MOVE_BEFORE_BUY_PCT = 3.0  # price change between the decision and the order that cancels the buy
 
-    def notify(self, text: str) -> None:
+    def notify(self, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
         if self.notifier is not None:
             with contextlib.suppress(Exception):
-                self.notifier.notify(text)
+                self.notifier.notify(text, keyboard) if keyboard else self.notifier.notify(text)
 
     # ------------------------------------------------------------------ properties
     @property
@@ -184,6 +191,7 @@ class Supervisor(BaseAgent):
                 asyncio.create_task(self._loop("chain_events", self.chain_cycle, lambda: 2)),
                 asyncio.create_task(self._loop("scan", self._scheduled_scan, lambda: self.cfg.scan_interval_seconds)),
                 asyncio.create_task(self._loop("monitor", self.monitor_cycle, lambda: self.cfg.monitor_interval_seconds)),
+                asyncio.create_task(self._loop("signal_lab", lambda: self.lab.cycle(self.svc.jupiter, self.cfg), lambda: 15)),
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
                 asyncio.create_task(self._loop("funds", self._funds_cycle, lambda: 45)),
             ]
@@ -234,7 +242,7 @@ class Supervisor(BaseAgent):
                 sell_out = int(q2.get("outAmount") or 0) or None
             except Exception:  # noqa: BLE001 - no sell route
                 sell_out = None
-        return market_validation.round_trip(lamports, buy_out, sell_out)
+        return {**market_validation.round_trip(lamports, buy_out, sell_out), "buy_out_raw": buy_out}
 
     async def _funds_cycle(self) -> None:
         """Detect deposits and settle in-flight withdrawals. Idle (no RPC calls) until a wallet exists."""
@@ -411,13 +419,15 @@ class Supervisor(BaseAgent):
                                Position.closed_at >= now - timedelta(hours=cfg.snipe_token_window_hours))
                         .distinct().limit(20))).scalars())
             pinned = self.pinned_mints() if snipe else set()
-            skip = (recent - set(scalp_targets) - pinned) | held | pend
+            self.armed = {m: a for m, a in self.armed.items() if snipe and cfg.entry_confirm_enabled
+                          and (now - a.armed_at).total_seconds() <= cfg.entry_confirm_seconds * 1.5}
+            skip = (recent - set(scalp_targets) - pinned - set(self.armed)) | held | pend
             backlog: list[str] = []
             if snipe and self.svc.scout.queue is not None and cfg.discovery_backlog_per_scan:
                 with contextlib.suppress(Exception):  # graduated tokens / new pools from the queue that were never evaluated
                     backlog = [m for m in await self.svc.scout.queue.dex_backlog(now, cfg.discovery_queue_max_age_minutes,
                                                                                  cfg.discovery_backlog_per_scan) if m not in held and m not in pend]
-            extra = list(dict.fromkeys([*pinned, *watch, *scalp_targets.keys(), *reentry_watch, *backlog]))
+            extra = list(dict.fromkeys([*self.armed, *pinned, *watch, *scalp_targets.keys(), *reentry_watch, *backlog]))
             try:
                 cands = await self.svc.scout.scan(cfg, skip, extra_mints=extra)
             except Exception as e:
@@ -552,13 +562,22 @@ class Supervisor(BaseAgent):
         ana = await self.svc.analyst.analyse(c, sec, cfg, hist)
         snipe_ta: dict[str, Any] | None = None
         if snipe:
-            snipe_ta = await self._technicals(c)
-            sig_ok, sig_msg = dex_profile_signal(profile, c, cfg, snipe_ta)
+            new_pool = profile == SnipeProfile.NEW_POOL  # order flow only: no chart exists yet
+            sig_ok, sig_msg = (True, "") if new_pool else flow_precheck(profile, c, cfg)
+            if sig_ok:
+                snipe_ta = None if new_pool else await self._technicals(c)
+                sig_ok, sig_msg = dex_profile_signal(profile, c, cfg, snipe_ta)
             stage, rmsg, first = await self._reentry_check(token_id, c, ana.score, snipe_ta)
             if stage != ReentryStage.READY:
                 sig_ok, sig_msg = False, f"re-entry {stage.value}: {rmsg}" + ("" if sig_ok else f" | {sig_msg}")
             elif not first:
                 sig_msg = f"{sig_msg} | {rmsg}"
+            if sig_ok:
+                await self._lab_record(c, profile)
+            if cfg.entry_confirm_enabled and c.market.price_usd and (sig_ok or c.mint in self.armed):
+                go, tmsg = self._confirm_entry(c.mint, c.market.price_usd, profile, sig_ok)
+                if sig_ok:
+                    sig_ok, sig_msg = go, f"{tmsg} | {sig_msg}"
         async with self.svc.db.session() as s:
             ar = AnalysisResult(token_id=token_id, snapshot_id=snap_id, score=ana.score, tier=ana.tier.value, confidence=ana.confidence,
                                 factors={f.name: f.model_dump() for f in ana.factors}, explanation=ana.explanation, warnings=ana.warnings,
@@ -586,6 +605,8 @@ class Supervisor(BaseAgent):
             out["opportunities"] += 1
             entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=profile, entry_issues=[])
             out["entries"] += 1 if entered else 0
+            if entered:
+                await self._lab_entered(c.mint)
             if is_pinned:
                 self._pin_note(c.mint, "bought" if entered else "blocked",
                                sig_msg if entered else "setup found, but the risk check or execution said no (see the event log)")
@@ -606,6 +627,41 @@ class Supervisor(BaseAgent):
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
         out["entries"] += 1 if entered else 0
         return out
+
+    def _confirm_entry(self, mint: str, price: float, profile: SnipeProfile | None, sig_ok: bool = True) -> tuple[bool, str]:
+        now = datetime.now(UTC)
+        a = self.armed.get(mint)
+        if a is None:
+            self.armed[mint] = entry_timing.ArmedEntry.start(price, now)
+            return False, "signal found, waiting for a better entry"
+        stage, msg = entry_timing.step(a, price, now, self.cfg, profile)
+        if stage == "DROP" or (stage == "GO" and sig_ok):  # a good dip without its signal stays armed until the time is up
+            self.armed.pop(mint, None)
+        return stage == "GO", msg if stage != "DROP" else f"setup dropped: {msg}"
+
+    async def _lab_record(self, c: Candidate, profile: SnipeProfile | None) -> None:
+        with contextlib.suppress(Exception):  # observation only: never in the way of trading
+            await self.lab.record(c.mint, c.symbol, str(profile), c.market.price_usd)
+
+    async def _lab_entered(self, mint: str) -> None:
+        with contextlib.suppress(Exception):
+            await self.lab.mark_entered(mint)
+
+    async def _last_look(self, c: Candidate, profile: SnipeProfile) -> str | None:
+        """Fresh pair data right before the order (a scan can take a while). Returns a reason not to buy."""
+        pair = (await self.svc.dex.pairs_for_mints([c.mint])).get(c.mint)
+        fresh = parse_pair(pair) if pair else None
+        if fresh is None or not fresh.price_usd or not c.market.price_usd:
+            return "fresh price unavailable right before the order"
+        move = (fresh.price_usd / c.market.price_usd - 1) * 100
+        if abs(move) > self.MAX_MOVE_BEFORE_BUY_PCT:
+            return f"price moved {move:+.1f}% since the decision"
+        c.market = fresh
+        if profile != SnipeProfile.NEW_POOL:
+            ok, msg = flow_precheck(profile, c, self.cfg)
+            if not ok:
+                return f"signal gone right before the order: {msg}"
+        return None
 
     async def _technicals(self, c: Candidate) -> dict[str, Any] | None:
         """1-minute candles (GeckoTerminal) → RSI / EMA / support-resistance verdict. None if unavailable."""
@@ -837,11 +893,13 @@ class Supervisor(BaseAgent):
         await self.svc.logger.log("INFO", "ANALYST", "snipe_signal", f"{label}: PUMP_FUN_EARLY_LAUNCH: {summary}",
                                   {"mint": t.mint, "profile": SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value})
         self._entry_reason[t.mint] = f"PUMP_FUN_EARLY_LAUNCH: {summary}"
+        await self._lab_record(c, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
         out["opportunities"] += 1
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=SnipeProfile.PUMP_FUN_EARLY_LAUNCH, entry_issues=[])
         if entered:
             t.done = True
             out["entries"] += 1
+            await self._lab_entered(t.mint)
         if t.pinned:
             self._pin_note(t.mint, "bought" if entered else "blocked",
                            f"on the bonding curve: {summary}" if entered else "setup found, but the risk check or execution said no (see the event log)")
@@ -896,7 +954,15 @@ class Supervisor(BaseAgent):
             await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: risk rejected — {'; '.join(dec.reasons[:3])}", {"mint": c.mint, "checks": dec.checks})
             return False
         await self.svc.logger.log("INFO", "RISK", "trade_approved", f"{label}: risk approved, size ${dec.size_usd:.2f}", {"mint": c.mint, "checks": dec.checks})
-        if profile is not None and profile != SnipeProfile.PUMP_FUN_EARLY_LAUNCH and cfg.snipe_require_exit_route:
+        dex_snipe = profile is not None and profile != SnipeProfile.PUMP_FUN_EARLY_LAUNCH
+        if dex_snipe and cfg.entry_confirm_enabled:
+            try:
+                why = await self._last_look(c, profile)
+            except Exception as e:  # noqa: BLE001 - no fresh data: do not buy on old data
+                why = f"fresh price unavailable ({type(e).__name__})"
+            if why:
+                return await self._refuse_entry(opp_id, c, why, {"profile": profile})
+        if dex_snipe and (cfg.snipe_require_exit_route or cfg.max_quote_deviation_pct):
             try:
                 rt = await self.exit_route_check(c.mint, dec.size_usd)
             except Exception as e:  # noqa: BLE001 - cannot verify the exit: do not enter
@@ -904,14 +970,14 @@ class Supervisor(BaseAgent):
             if self.svc.scout.queue is not None:
                 with contextlib.suppress(Exception):
                     await self.svc.scout.queue.save_validation({c.mint: {"exit_route": rt}})
-            if rt.get("status") != "ok":
+            gap = self._quote_gap_pct(rt, dec.size_usd, c, sec)
+            if cfg.max_quote_deviation_pct and gap is not None and abs(gap) > cfg.max_quote_deviation_pct:
+                return await self._refuse_entry(opp_id, c, f"real price is {gap:+.1f}% vs the displayed one (limit ±{cfg.max_quote_deviation_pct:g}%): "
+                                                "stale or fast-moving price", {"profile": profile, "exit_route": rt})
+            if cfg.snipe_require_exit_route and rt.get("status") != "ok":
                 why = {"no_sell_route": "no executable sell route (Jupiter cannot quote selling this size)",
                        "no_buy_route": "no executable buy route", "check_failed": "exit route could not be verified"}.get(rt["status"], rt["status"])
-                async with self.svc.db.session() as s:
-                    opp = await s.get(Opportunity, opp_id)
-                    await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": [why], "exit_route": rt})
-                await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: {why}", {"mint": c.mint, "exit_route": rt, "profile": profile})
-                return False
+                return await self._refuse_entry(opp_id, c, why, {"profile": profile, "exit_route": rt})
 
         if not cfg.autonomous or broker is None:
             why = "autonomous execution disabled" if not cfg.autonomous else "no authorized broker for LIVE mode"
@@ -933,8 +999,25 @@ class Supervisor(BaseAgent):
             prop_id = prop.id
         if cfg.mode == TradingMode.APPROVAL:
             await self.svc.logger.log("INFO", self.name, "proposal_created", f"{label}: trade proposal #{prop_id} awaiting your approval (${dec.size_usd:.2f})", {"proposal_id": prop_id})
+            self.notify(f"📝 <b>صفقة مستنية موافقتك: {html.escape(label)}</b> [{profile or cfg.strategy} · {broker.mode}]\n"
+                        f"الحجم ${dec.size_usd:,.2f} · الطلب ينتهي بعد {cfg.proposal_ttl_seconds // 60} دقيقة",
+                        [[("✅ موافق", f"prop:{prop_id}:yes"), ("❌ ارفض", f"prop:{prop_id}:no")]])
             return False
         return await self._execute_entry(prop_id, c, by="SUPERVISOR")
+
+    async def _refuse_entry(self, opp_id: int, c: Candidate, why: str, data: dict[str, Any]) -> bool:
+        async with self.svc.db.session() as s:
+            opp = await s.get(Opportunity, opp_id)
+            await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": [why], **data})
+        await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{c.symbol or c.mint[:8]}: {why}", {"mint": c.mint, **data})
+        return False
+
+    def _quote_gap_pct(self, rt: dict[str, Any], size_usd: float, c: Candidate, sec: SecurityReport) -> float | None:
+        """Executable buy price vs the displayed price. Far below it usually means the coin is already dumping."""
+        out, dec = rt.get("buy_out_raw"), (sec.verified_facts or {}).get("decimals")
+        if not out or dec is None or not c.market.price_usd:
+            return None
+        return (size_usd / (out / 10 ** int(dec)) / c.market.price_usd - 1) * 100
 
     async def _execute_entry(self, prop_id: int, c: Candidate, by: str) -> bool:
         cfg = self.cfg
@@ -1025,19 +1108,19 @@ class Supervisor(BaseAgent):
     async def _fetch_prices(self, mints: list[str]) -> dict[str, float]:
         prices: dict[str, float] = {}
         try:
-            for m, v in (await self.svc.jupiter.prices(mints)).items():
+            for m, v in (await asyncio.wait_for(self.svc.jupiter.prices(mints), self.EXIT_DATA_TIMEOUT_S)).items():
                 prices[m] = float(v["usdPrice"])
         except Exception as e:
-            await self.svc.logger.log("WARNING", self.name, "price_source_error", f"Jupiter price failed: {e}")
+            await self.svc.logger.log("WARNING", self.name, "price_source_error", f"Jupiter price failed: {type(e).__name__}: {e}")
         missing = [m for m in mints if m not in prices]
         if missing:
             try:
-                for m, pair in (await self.svc.dex.pairs_for_mints(missing)).items():
+                for m, pair in (await asyncio.wait_for(self.svc.dex.pairs_for_mints(missing), self.EXIT_DATA_TIMEOUT_S)).items():
                     p = parse_pair(pair).price_usd
                     if p:
                         prices[m] = p
             except Exception as e:
-                await self.svc.logger.log("WARNING", self.name, "price_source_error", f"DexScreener price failed: {e}")
+                await self.svc.logger.log("WARNING", self.name, "price_source_error", f"DexScreener price failed: {type(e).__name__}: {e}")
         return prices
 
     async def monitor_cycle(self) -> dict[str, Any]:
@@ -1047,9 +1130,11 @@ class Supervisor(BaseAgent):
             async with self.svc.db.session() as s:
                 opens = list((await s.execute(select(Position).where(Position.status == "OPEN"))).scalars())
             exits: list[tuple[int, str, float | None]] = []
+            partials: list[tuple[int, float | None]] = []
             if opens:
-                prices = await self._fetch_prices(sorted({p.token.mint for p in opens}))
-                exec_px, liq = await self._snipe_exit_data([p for p in opens if p.strategy == Strategy.SNIPE.value])
+                prices, (exec_px, liq) = await asyncio.gather(
+                    self._fetch_prices(sorted({p.token.mint for p in opens})),
+                    self._snipe_exit_data([p for p in opens if p.strategy == Strategy.SNIPE.value]))
                 # Logged after the session closes: the logger writes on its own connection, and SQLite allows one writer, so
                 # logging in here waited out the 30 s lock timeout, lost the entry and froze every stop meanwhile.
                 stale: list[tuple[str, int]] = []
@@ -1072,15 +1157,21 @@ class Supervisor(BaseAgent):
                             id=p.id, entry_price=p.entry_price_usd, high_water=p.high_water_price_usd, stop_loss_price=p.stop_loss_price_usd,
                             take_profit_price=p.take_profit_price_usd, trailing_active=p.trailing_active,
                             trailing_stop_price=p.trailing_stop_price_usd, opened_at=_aware(p.created_at),
-                            strategy=p.strategy or Strategy.STANDARD.value, profile=p.profile, entry_liquidity_usd=p.entry_liquidity_usd),
+                            strategy=p.strategy or Strategy.STANDARD.value, profile=p.profile, entry_liquidity_usd=p.entry_liquidity_usd,
+                            partial_done=p.partial_at is not None),
                             price, cfg, now, liquidity_usd=liq.get(p.id), volatility_pct=self._volatility(p.id, price) if snipe_pos else None)
                         if upd.trailing_active and not p.trailing_active:
                             activated.append((f"{p0.token.symbol}: trailing stop activated at ${price:.8g}", p.id))
                         p.high_water_price_usd, p.trailing_active, p.trailing_stop_price_usd = upd.high_water, upd.trailing_active, upd.trailing_stop_price
+                        p.stop_loss_price_usd = upd.stop_loss_price
                         if upd.exit_reason:
                             exits.append((p.id, upd.exit_reason, mid or price))
+                        elif upd.partial:
+                            partials.append((p.id, mid or price))
             for pid, reason, price in exits:  # exits first: nothing may delay a stop
                 await self.close_position(pid, reason, price)
+            for pid, price in partials:
+                await self.take_partial_profit(pid, price)
             if opens:
                 for msg, pid in stale:
                     await self.svc.logger.risk_event("STALE_PRICE", "CRITICAL", msg, pid)
@@ -1112,24 +1203,27 @@ class Supervisor(BaseAgent):
             sol = await self.get_sol_price()
         except Exception:
             return exec_px, liq
-        for p in positions:
+
+        async def executable(p: Position) -> None:
             qty = int(p.qty_raw)
             tokens = qty / 10**p.decimals
             try:
-                q = await self.svc.jupiter.quote(p.token.mint, SOL_MINT, qty, cfg.max_slippage_bps)
+                q = await asyncio.wait_for(self.svc.jupiter.quote(p.token.mint, SOL_MINT, qty, cfg.max_slippage_bps), self.EXIT_DATA_TIMEOUT_S)
                 out = int(q["outAmount"])
             except Exception:
-                continue
+                return
             if p.mode == "PAPER":
                 out = int(out * (1 - cfg.paper_extra_slippage_bps / 10_000))
             usd = (out - cfg.network_fee_lamports) / LAMPORTS_PER_SOL * sol
             if tokens > 0 and usd > 0:
                 exec_px[p.id] = usd / tokens
+
+        await asyncio.gather(*(executable(p) for p in positions))
         dex_mints: set[str] = set()
         for p in positions:
             if p.profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value and self.svc.pumpfun is not None:
                 try:
-                    curve = await self.svc.pumpfun.curve(p.token.mint)
+                    curve = await asyncio.wait_for(self.svc.pumpfun.curve(p.token.mint), self.EXIT_DATA_TIMEOUT_S)
                 except Exception:
                     curve = None
                 if curve is not None and not curve.complete:
@@ -1138,7 +1232,7 @@ class Supervisor(BaseAgent):
             dex_mints.add(p.token.mint)
         if dex_mints:
             try:
-                pairs = await self.svc.dex.pairs_for_mints(sorted(dex_mints))
+                pairs = await asyncio.wait_for(self.svc.dex.pairs_for_mints(sorted(dex_mints)), self.EXIT_DATA_TIMEOUT_S)
             except Exception:
                 pairs = {}
             for p in positions:
@@ -1157,7 +1251,18 @@ class Supervisor(BaseAgent):
         xs = list(d)
         return statistics.fmean(abs(b / a - 1) * 100 for a, b in zip(xs, xs[1:], strict=False) if a > 0)
 
-    async def close_position(self, position_id: int, reason: str, price: float | None = None) -> bool:
+    async def take_partial_profit(self, position_id: int, price: float | None) -> bool:
+        share = self.cfg.partial_tp_sell_pct / 100
+        async with self.svc.db.session() as s:
+            p = await s.get(Position, position_id)
+            if p is None or p.partial_at is not None:
+                return False
+            if position_value(p) * min(share, 1 - share) < self.MIN_PARTIAL_USD:
+                return False  # too small to split: the other exits handle the whole position
+        return await self.close_position(position_id, PARTIAL_REASON, price, share=share)
+
+    async def close_position(self, position_id: int, reason: str, price: float | None = None, share: float = 1.0) -> bool:
+        """Sell the position (share < 1: a partial profit, the rest stays open)."""
         cfg = self.cfg
         async with self.svc.db.session() as s:
             p = await s.get(Position, position_id)
@@ -1169,6 +1274,8 @@ class Supervisor(BaseAgent):
                 return False
             p.status = "CLOSING"
             mint, decimals, qty, token_id, symbol = p.token.mint, p.decimals, int(p.qty_raw), p.token_id, p.token.symbol
+            if share < 1:
+                qty = int(qty * share)
             n_attempts = (await s.execute(select(Order.id).where(Order.position_id == p.id, Order.side == "SELL"))).all()
             s.add(TradeProposal(token_id=token_id, position_id=p.id, side="SELL", mode=p.mode, reason=reason, status="EXECUTED", decided_by="RISK",
                                 decided_at=datetime.now(UTC)))
@@ -1193,7 +1300,30 @@ class Supervisor(BaseAgent):
                 p.status = "OPEN"  # provably not executed: retry next monitor cycle
                 await self.svc.logger.risk_event("EXIT_FAILED", "WARNING", f"{symbol}: {reason} exit failed — {fill.error}; will retry", p.id)
             return False
+        if share < 1:
+            return await self._finish_partial(position_id, fill, order_id)
         return await self._finish_close(position_id, reason, fill, order_id)
+
+    async def _finish_partial(self, position_id: int, fill: Fill, order_id: int | None) -> bool:
+        """Book a partial sell: the position stays open with less quantity and a stop at break-even or better."""
+        async with self.svc.db.session() as s:
+            p = await s.get(Position, position_id)
+            if p is None or p.status == "CLOSED":
+                return False
+            gross = fill.notional_usd or 0.0
+            p.qty_raw = str(max(0, int(p.qty_raw) - int(fill.in_amount_raw)))
+            p.status, p.partial_at = "OPEN", datetime.now(UTC)
+            p.partial_proceeds_usd = (p.partial_proceeds_usd or 0.0) + gross
+            p.partial_fees_usd = (p.partial_fees_usd or 0.0) + fill.fee_usd
+            p.stop_loss_price_usd = max(p.stop_loss_price_usd, p.entry_price_usd)
+            if p.mode == "PAPER":
+                acc = await paper_account(s, self.cfg.paper_starting_balance_usd)
+                acc.cash_usd += gross - fill.fee_usd
+            symbol, mint, mode = p.token.symbol, p.token.mint, p.mode
+        self.notify(f"💰 <b>بيع جزء من {html.escape(symbol or mint[:6])}</b> [{mode}] بـ ${gross:,.2f}\nالباقي لسه مفتوح، ووقف الخسارة اتنقل لسعر الدخول.")
+        await self.svc.logger.log("INFO", "EXECUTOR", "position_partial", f"{symbol}: partial profit ${gross:.2f}, stop moved to break-even",
+                                  {"position_id": position_id, "order_id": order_id})
+        return True
 
     async def _finish_close(self, position_id: int, reason: str, fill: Fill, order_id: int | None) -> bool:
         cfg = self.cfg
@@ -1204,8 +1334,9 @@ class Supervisor(BaseAgent):
             mint, symbol = p.token.mint, p.token.symbol
             gross = fill.notional_usd or 0.0
             p.status, p.closed_at, p.exit_reason = "CLOSED", datetime.now(UTC), reason
-            p.exit_price_usd, p.proceeds_usd, p.exit_fees_usd = fill.fill_price_usd, gross, fill.fee_usd
-            p.realized_pnl_usd = gross - fill.fee_usd - p.cost_usd - p.entry_fees_usd
+            p.exit_price_usd = fill.fill_price_usd
+            p.proceeds_usd, p.exit_fees_usd = gross + (p.partial_proceeds_usd or 0.0), fill.fee_usd + (p.partial_fees_usd or 0.0)
+            p.realized_pnl_usd = p.proceeds_usd - p.exit_fees_usd - p.cost_usd - p.entry_fees_usd
             if p.mode == "PAPER":
                 acc = await paper_account(s, cfg.paper_starting_balance_usd)
                 acc.cash_usd += gross - fill.fee_usd
@@ -1218,7 +1349,7 @@ class Supervisor(BaseAgent):
         self._exec_prices.pop(position_id, None)
         held = (datetime.now(UTC) - opened_at).total_seconds() / 60 if opened_at else 0
         reason_ar = {"TAKE_PROFIT": "هدف الربح", "TRAILING_STOP": "trailing stop", "STOP_LOSS": "وقف الخسارة", "MAX_HOLD": "انتهى وقت الصفقة",
-                     "MANUAL": "قفل يدوي", "EMERGENCY": "إيقاف طوارئ", "LIQUIDITY_DROP": "السيولة انهارت", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason, reason)
+                     "MANUAL": "قفل يدوي", "BREAKEVEN_STOP": "وقف عند سعر الدخول", "STALLED": "الصفقة واقفة", "EMERGENCY": "إيقاف طوارئ", "LIQUIDITY_DROP": "السيولة انهارت", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason, reason)
         self.notify(f"{'✅' if pnl > 0 else '🔴'} <b>بيع {html.escape(symbol or mint[:6])}</b> [{pstrat} · {pmode}]\n"
                     f"النتيجة {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} ({pnl / cost * 100 if cost else 0:+.1f}%) · {reason_ar} · بعد {held:.0f} دقيقة")
         kind = {"STOP_LOSS": "STOP_LOSS_HIT", "TAKE_PROFIT": "TAKE_PROFIT_HIT", "TRAILING_STOP": "TRAILING_STOP_HIT"}.get(reason)
@@ -1275,7 +1406,10 @@ class Supervisor(BaseAgent):
                     o.status, o.error, o.fill_price_usd, o.notional_usd = "FILLED", None, fill.fill_price_usd, gross
                     t = await s.get(Transaction, tx.id)
                     t.status, t.confirmed_at = "CONFIRMED", datetime.now(UTC)
-                await self._finish_close(pos_id, reason, fill, order_id)
+                if reason == PARTIAL_REASON:
+                    await self._finish_partial(pos_id, fill, order_id)
+                else:
+                    await self._finish_close(pos_id, reason, fill, order_id)
                 out["closed"] += 1
             elif failed or expired:
                 async with self.svc.db.session() as s:
@@ -1629,8 +1763,8 @@ class Supervisor(BaseAgent):
             "opened_at": _aware(p.created_at).isoformat() if p.created_at else None,
             "closed_at": _aware(p.closed_at).isoformat() if p.closed_at else None,
             "cost_usd": round(p.cost_usd, 4), "entry_price_usd": p.entry_price_usd, "exit_price_usd": p.exit_price_usd,
-            "pnl_usd": round(p.realized_pnl_usd, 4) if p.realized_pnl_usd is not None else round(position_value(p) - p.cost_usd, 4),
-            "pnl_pct": round(((p.realized_pnl_usd if p.realized_pnl_usd is not None else position_value(p) - p.cost_usd) / p.cost_usd) * 100, 2) if p.cost_usd else None,
+            "pnl_usd": round(p.realized_pnl_usd, 4) if p.realized_pnl_usd is not None else round(open_pnl(p), 4),
+            "pnl_pct": round(((p.realized_pnl_usd if p.realized_pnl_usd is not None else open_pnl(p)) / p.cost_usd) * 100, 2) if p.cost_usd else None,
             "exit_reason": p.exit_reason,
         } for p in reversed(positions)]
         return {
@@ -1711,6 +1845,8 @@ class Supervisor(BaseAgent):
             "snipe_profiles": [p.value for p in self.cfg.snipe_profiles],
             "launches": dict(self.launch_stats),
             "market_mood": {**self.mood.reading.to_dict(), "gate": self.cfg.mood_gate_enabled},
+            "waiting_entries": [{"mint": k, "signal_price_usd": a.ref, "last_price_usd": a.last, "high_usd": a.peak, "low_usd": a.low,
+                                 "since": a.armed_at.isoformat()} for k, a in self.armed.items()],
             "pinned_scalp": self.pinned_status(),
             "demo": rt.get("demo"),
             "discovery": dict(self.svc.scout.queue.stats) if self.svc.scout.queue is not None else None,

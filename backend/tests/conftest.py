@@ -345,6 +345,7 @@ async def services(settings: Settings, db: Database, market: FakeMarket):
         c.backoff_base = 0.001  # fast retries in tests
         c.limiter = RateLimiter(rate=10_000, burst=10_000)  # no real endpoint to protect in tests
     svc.executor.retry_delay_s = 0.001
+    svc.gecko.cache_ttl_s = 0  # tests change the chart between scans
     yield svc
     await svc.aclose()
 

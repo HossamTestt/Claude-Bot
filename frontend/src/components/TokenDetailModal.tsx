@@ -51,16 +51,16 @@ function TechnicalChart({ ta }: { ta: TechnicalsData }) {
     <svg viewBox={`0 0 ${W} ${H}`} className="h-44 w-full rounded bg-ink-950/90">
       {ta.supports.slice(0, 2).map((s, i) => (
         <g key={`sup-${i}`}>
-          <line x1={pad} y1={y(s)} x2={W - pad} y2={y(s)} stroke="#22c55e" strokeWidth="1" strokeDasharray="4 3" strokeOpacity="0.85" />
-          <text x={pad + 4} y={Math.max(12, y(s) - 3)} fill="#4ade80" fontSize="9" fontFamily="monospace">
+          <line x1={pad} y1={y(s)} x2={W - pad} y2={y(s)} stroke="var(--color-up)" strokeWidth="1" strokeDasharray="4 3" strokeOpacity="0.85" />
+          <text x={pad + 4} y={Math.max(12, y(s) - 3)} fill="var(--color-up)" fontSize="9" fontFamily="monospace">
             S{i + 1} {price(s)}
           </text>
         </g>
       ))}
       {ta.resistances.slice(0, 2).map((r, i) => (
         <g key={`res-${i}`}>
-          <line x1={pad} y1={y(r)} x2={W - pad} y2={y(r)} stroke="#ef4444" strokeWidth="1" strokeDasharray="4 3" strokeOpacity="0.85" />
-          <text x={pad + 4} y={Math.min(H - 4, y(r) + 10)} fill="#f87171" fontSize="9" fontFamily="monospace">
+          <line x1={pad} y1={y(r)} x2={W - pad} y2={y(r)} stroke="var(--color-down)" strokeWidth="1" strokeDasharray="4 3" strokeOpacity="0.85" />
+          <text x={pad + 4} y={Math.min(H - 4, y(r) + 10)} fill="var(--color-down)" fontSize="9" fontFamily="monospace">
             R{i + 1} {price(r)}
           </text>
         </g>
@@ -68,7 +68,7 @@ function TechnicalChart({ ta }: { ta: TechnicalsData }) {
       {cs.map((c, idx) => {
         const cx = pad + idx * step + step / 2;
         const up = c.c >= c.o;
-        const color = up ? "#22c55e" : "#ef4444";
+        const color = up ? "var(--color-up)" : "var(--color-down)";
         const top = y(Math.max(c.o, c.c));
         const bot = y(Math.min(c.o, c.c));
         const bh = Math.max(1.5, bot - top);
@@ -217,16 +217,16 @@ export function TokenDetailModal({
               >
                 {copied ? "Copied!" : "Copy Mint"}
               </button>
-              <a href={`https://pump.fun/coin/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-up hover:border-emerald-400/60">
+              <a href={`https://pump.fun/coin/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-up hover:border-up/60">
                 Pump.fun ↗
               </a>
               <a href={`https://dexscreener.com/solana/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-cyanx hover:border-cyanx/60">
                 DexScreener ↗
               </a>
-              <a href={`https://rugcheck.xyz/tokens/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-caution hover:border-amber-400/60">
+              <a href={`https://rugcheck.xyz/tokens/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-caution hover:border-caution/60">
                 RugCheck ↗
               </a>
-              <a href={`https://solscan.io/token/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-muted hover:border-slate-400">
+              <a href={`https://solscan.io/token/${mint}`} target="_blank" rel="noreferrer" className="rounded border border-line px-2 py-0.5 text-[12px] text-muted hover:border-muted">
                 Solscan ↗
               </a>
             </div>
@@ -242,7 +242,7 @@ export function TokenDetailModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-line px-2.5 py-1 text-[13px] font-bold text-muted hover:border-slate-400 hover:text-bone"
+            className="rounded border border-line px-2.5 py-1 text-[13px] font-bold text-muted hover:border-muted hover:text-bone"
             aria-label="Close details"
           >
             ✕
@@ -278,7 +278,7 @@ export function TokenDetailModal({
         </div>
 
         {selection.kind === "pump" && (
-          <div className="mt-3 rounded border border-emerald-500/30 bg-emerald-500/5 p-3 text-[13px] text-bone">
+          <div className="mt-3 rounded border border-line bg-ink-800 p-3 text-[13px] text-bone">
             <div className="font-semibold text-up">PumpPortal WebSocket Event</div>
             <div className="mt-1 flex flex-wrap gap-4 text-muted">
               <span>Seen: {ago(selection.row.received_at)}</span>

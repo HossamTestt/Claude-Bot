@@ -23,6 +23,8 @@ from app.schemas.config import (
     PHASE2_REFERENCE,
     PRESET_WRITTEN_PROFILE_LISTS,
     PRESETS,
+    SCALP_V2,
+    SCALP_V2_IF_DEFAULT,
     TradingConfig,
     TradingMode,
 )
@@ -62,8 +64,18 @@ def _m1_restore_profiles(values: dict[str, Any], updated_by: str) -> str | None:
     return None
 
 
+def _m2_scalp_v2(values: dict[str, Any], updated_by: str) -> str | None:
+    """Switch the new entry/exit rules on for paper testing. Skipped outside PAPER: they are not proven."""
+    if values.get("mode") != TradingMode.PAPER.value:
+        return None
+    changed = {**SCALP_V2, **{k: new for k, (old, new) in SCALP_V2_IF_DEFAULT.items() if values.get(k) == old}}
+    values.update(changed)
+    return f"paper experiment switched on: {changed}"
+
+
 CONFIG_MIGRATIONS: list[tuple[int, str, Callable[[dict[str, Any], str], str | None]]] = [
     (1, "restore-snipe-profiles", _m1_restore_profiles),
+    (2, "scalp-v2-paper", _m2_scalp_v2),
 ]
 
 

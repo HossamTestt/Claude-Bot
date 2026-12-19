@@ -73,21 +73,18 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
 
   const sys = SYS[sysState];
   const modeLabel = !st ? null : st.mode === "LIVE" ? "Live trading with real funds" : st.mode === "APPROVAL" ? "Approval mode" : "Paper trading";
-  const btn = "rounded-lg px-3.5 py-2 text-[13px] font-medium transition disabled:opacity-40";
+  const btn = "rounded-lg px-3.5 py-2 text-[14px] font-medium disabled:opacity-40";
 
   return (
-    <header className="flex flex-wrap items-center gap-x-8 gap-y-3 px-1 py-2">
-      <div className="flex items-baseline gap-3">
-        <h1 className="text-xl font-semibold text-bone">Grok Bot</h1>
-        <span className="text-[13px] text-faint">Solana memecoins</span>
-      </div>
+    <header className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 pb-1">
+      <h1 className="wide text-[19px] font-bold text-bone">Grok Bot</h1>
 
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[14px]">
         <span className={`font-medium ${sys.tone}`}>{sys.label}</span>
         {modeLabel && <span className={st?.mode === "LIVE" ? "font-semibold text-down" : "text-muted"}>{modeLabel}</span>}
-        {st?.strategy === "SNIPE" ? <span className="text-ai">Snipe strategy</span> : st ? <span className="text-muted">Standard strategy</span> : null}
+        {st?.strategy === "SNIPE" ? <span className="hidden text-muted md:inline">Snipe strategy</span> : st ? <span className="hidden text-muted md:inline">Standard strategy</span> : null}
         {st?.mode === "APPROVAL" && <span className="text-faint">executes as {st.execution_mode ?? "n/a"}</span>}
-        <span className="num text-faint">SOL {usd(st?.sol_price_usd ?? null)}</span>
+        <span className="num hidden text-muted md:inline">SOL {usd(st?.sol_price_usd ?? null)}</span>
         <span className="flex items-center gap-2" title={lastOk ? `last update ${ago(new Date(lastOk).toISOString())}` : "no data yet"}>
           <span className={`h-2 w-2 rounded-full ${c.dot} ${connection === "live" ? "pulse-dot" : ""}`} aria-hidden />
           <span className="text-muted">{c.label}</span>
@@ -95,23 +92,21 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
       </div>
 
       <div className="ml-auto flex flex-wrap items-center gap-2">
-        {msg && <span className="max-w-72 truncate text-[13px] text-muted" role="status">{msg}</span>}
+        {msg && <span className="w-full truncate text-[13px] text-muted sm:w-auto sm:max-w-72" role="status">{msg}</span>}
         <button onClick={toggleScan} disabled={busy || !data}
-          className={`${btn} border border-line bg-ink-850 text-bone hover:border-neon/60`}>
+          className={`${btn} bg-ink-800 text-bone hover:bg-ink-700`}>
           {st?.scan_paused ? "Start scanning" : "Pause scanning"}
         </button>
-        {st?.halted ? (
-          <button onClick={resume} disabled={busy || !data} className={`${btn} border border-up/50 text-up hover:bg-up/10`}>
-            Resume trading
-          </button>
-        ) : null}
-        <button onClick={emergency} disabled={busy || !data} className={`${btn} bg-down/90 text-ink-950 hover:bg-down`}>
+        <button onClick={emergency} disabled={busy || !data} className={`${btn} bg-down text-ink-950 hover:brightness-110`}>
           Emergency stop
         </button>
       </div>
       {st?.halted && (
-        <div className="w-full rounded-lg border border-down/40 bg-down/10 px-4 py-2.5 text-[13px] text-bone" role="alert">
-          Trading halted: {st.halt_reason ?? "unknown reason"}. No new positions will be opened. Open positions keep their stop-loss monitoring.
+        <div className="flex w-full flex-wrap items-center gap-x-5 gap-y-2 rounded-lg bg-down/15 px-4 py-2.5 text-[14px] text-bone" role="alert">
+          <p className="min-w-0 flex-1 basis-72">
+            <b className="font-semibold">No new trades.</b> {st.halt_reason ?? "Unknown reason"}. Open trades still have their stops.
+          </p>
+          <button onClick={resume} disabled={busy || !data} className={`${btn} bg-neon text-ink-950 hover:brightness-110`}>Resume trading</button>
         </div>
       )}
     </header>

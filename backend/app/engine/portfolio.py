@@ -36,6 +36,11 @@ def position_value(p: Position) -> float:
     return int(p.qty_raw) / 10**p.decimals * price
 
 
+def open_pnl(p: Position) -> float:
+    """Result so far of an open position: what is still held plus what a partial sell already brought in."""
+    return position_value(p) + (p.partial_proceeds_usd or 0.0) - (p.partial_fees_usd or 0.0) - p.cost_usd
+
+
 async def open_positions(s: AsyncSession, mode: str) -> list[Position]:
     return list((await s.execute(select(Position).where(Position.mode == mode, Position.status.in_(("OPEN", "CLOSING"))))).scalars())
 
@@ -122,12 +127,12 @@ async def portfolio_state(
         if p.profile:
             profile_open[p.profile] = profile_open.get(p.profile, 0) + 1
             profile_exposure[p.profile] = profile_exposure.get(p.profile, 0.0) + position_value(p)
-    unrealized = sum(position_value(p) - p.cost_usd for p in opens)
+    unrealized = sum(open_pnl(p) for p in opens)
     equity = cash_usd + exposure
     closed_today = list((await s.execute(select(Position).where(Position.mode == mode, Position.status == "CLOSED", Position.closed_at >= ds_hist))).scalars())
     realized_today = sum(p.realized_pnl_usd or 0 for p in closed_today)
     # day-start equity reconstructed from today's activity: equity now minus today's P&L
-    unrealized_opened_today = sum(position_value(p) - p.cost_usd for p in opens if _aware(p.created_at) >= ds)
+    unrealized_opened_today = sum(open_pnl(p) for p in opens if _aware(p.created_at) >= ds)
     snap = (await s.execute(select(PortfolioSnapshot).where(PortfolioSnapshot.mode == mode, PortfolioSnapshot.created_at < ds,
                                                            *([PortfolioSnapshot.created_at >= since] if since is not None else []))
                             .order_by(PortfolioSnapshot.created_at.desc()).limit(1))).scalars().first()

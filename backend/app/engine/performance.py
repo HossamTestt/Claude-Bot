@@ -134,11 +134,10 @@ async def trade_records(s: Any, mode: str = "PAPER") -> list[dict[str, Any]]:
         first_seen.setdefault(p.token_id, opened)
         os_ = by_pos.get(p.id, [])
         buy = next((o for o in os_ if o.side == "BUY"), None)
-        sell = next((o for o in os_ if o.side == "SELL"), None)
-        qty = int(p.qty_raw) / 10**p.decimals if p.qty_raw else 0.0
+        sells = [o for o in os_ if o.side == "SELL"]  # two when a partial profit was taken
         theo = None
-        if buy and sell and buy.mid_price_usd and sell.mid_price_usd and qty > 0:
-            theo = qty * (sell.mid_price_usd - buy.mid_price_usd)
+        if buy and sells and buy.mid_price_usd and all(o.mid_price_usd for o in sells):
+            theo = sum(int(o.in_amount_raw) / 10**p.decimals * (o.mid_price_usd - buy.mid_price_usd) for o in sells)
         fees = (p.entry_fees_usd or 0.0) + (p.exit_fees_usd or 0.0)
         net = p.realized_pnl_usd
         out.append({

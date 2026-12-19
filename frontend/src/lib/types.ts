@@ -38,8 +38,19 @@ export interface Status {
   snipe_profiles?: string[];
   market_mood?: MarketMood;
   pinned_scalp?: PinnedCoin[];
+  waiting_entries?: WaitingEntry[];
   paper_model?: PaperModel;
   discovery_health?: DiscoveryHealth;
+}
+
+/** A coin with a buy signal that the bot will only buy after a small dip. */
+export interface WaitingEntry {
+  mint: string;
+  signal_price_usd: number;
+  last_price_usd: number;
+  high_usd: number;
+  low_usd: number;
+  since: string;
 }
 
 export interface PinnedCoin {
@@ -133,6 +144,8 @@ export interface PositionRow {
   high_water_price_usd?: number | null;
   strategy?: string | null;
   profile?: string | null;
+  partial_at?: string | null;
+  partial_proceeds_usd?: number;
 }
 
 export interface FlowRow {
@@ -435,7 +448,22 @@ export interface PerfGroup {
   assessment: { verdict: string; detail?: string };
 }
 
+export interface LabSide { n: number; win_rate: number | null; mean_pct: number | null; ci95_pct: [number, number] | null; verdict: string }
+export interface LabGroup { signals: number; entered: number; baseline: LabSide; current: LabSide }
+
+/** Every buy signal replayed with the old rules and with the current settings (backend/app/engine/signal_lab.py). */
+export interface SignalLabReport {
+  min_sample: number;
+  cost_pct: number;
+  track_minutes: number;
+  active: number;
+  incomplete: number;
+  overall: LabGroup;
+  by_profile: Record<string, LabGroup>;
+}
+
 export interface PerfAnalysis {
+  signal_lab?: SignalLabReport;
   overall: PerfGroup;
   by_profile: Record<string, PerfGroup>;
   by_entry: Record<string, PerfGroup>;

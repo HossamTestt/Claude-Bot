@@ -28,7 +28,8 @@ from app.db.models import (
     TradeProposal,
     Transaction,
 )
-from app.engine.portfolio import metrics_from_closed, portfolio_state, position_value
+from app.engine.portfolio import open_pnl, metrics_from_closed, portfolio_state, position_value
+from app.schemas import settings_catalog
 from app.schemas.config import PRESETS, TradingConfig, TradingMode, strategy_params
 from app.security import control_rate_limit, rate_limit, require_api_key
 
@@ -184,13 +185,13 @@ def _pos(p: Position) -> dict[str, Any]:
     return {
         "id": p.id, "symbol": p.token.symbol, "mint": p.token.mint, "mode": p.mode, "status": p.status, "qty": qty,
         "entry_price_usd": p.entry_price_usd, "last_price_usd": p.last_price_usd, "last_price_at": iso(p.last_price_at),
-        "cost_usd": p.cost_usd, "value_usd": val, "unrealized_pnl_usd": val - p.cost_usd if p.status != "CLOSED" else None,
-        "unrealized_pnl_pct": (val / p.cost_usd - 1) * 100 if p.cost_usd and p.status != "CLOSED" else None,
+        "cost_usd": p.cost_usd, "value_usd": val, "unrealized_pnl_usd": open_pnl(p) if p.status != "CLOSED" else None,
+        "unrealized_pnl_pct": open_pnl(p) / p.cost_usd * 100 if p.cost_usd and p.status != "CLOSED" else None,
         "stop_loss_price_usd": p.stop_loss_price_usd, "take_profit_price_usd": p.take_profit_price_usd,
         "trailing_active": p.trailing_active, "trailing_stop_price_usd": p.trailing_stop_price_usd, "high_water_price_usd": p.high_water_price_usd,
         "opened_at": iso(p.created_at), "closed_at": iso(p.closed_at), "exit_price_usd": p.exit_price_usd, "exit_reason": p.exit_reason,
         "realized_pnl_usd": p.realized_pnl_usd, "fees_usd": (p.entry_fees_usd or 0) + (p.exit_fees_usd or 0),
-        "strategy": p.strategy, "profile": p.profile,
+        "strategy": p.strategy, "profile": p.profile, "partial_at": iso(p.partial_at), "partial_proceeds_usd": p.partial_proceeds_usd or 0.0,
     }
 
 
@@ -363,7 +364,8 @@ async def performance_analysis(req: Request, mode: str = "PAPER", days: int = 7)
         raise HTTPException(400, "mode must be PAPER or LIVE")
     since = datetime.now(UTC) - timedelta(days=max(1, min(days, 90)))
     async with sup(req).svc.db.session() as s:
-        return await analysis(s, mode=mode, since=since)
+        out = await analysis(s, mode=mode, since=since)
+    return {**out, "signal_lab": await sup(req).lab.report(since)}
 
 
 @router.get("/discovery/health")
@@ -396,6 +398,12 @@ async def integrations(req: Request) -> list[dict[str, Any]]:
 async def get_config(req: Request) -> dict[str, Any]:
     return {"trading": sup(req).cfg.model_dump(mode="json"), "live_confirmation_phrase": LIVE_CONFIRMATION_PHRASE,
             "live_trading_enabled_env": sup(req).svc.settings.live_trading_enabled}
+
+
+@router.get("/config/schema")
+async def config_schema() -> dict[str, Any]:
+    """Every user-facing setting (sections, labels, types, limits): the dashboard and Telegram are both built from it."""
+    return {"sections": settings_catalog.schema()}
 
 
 class ConfigUpdate(BaseModel):

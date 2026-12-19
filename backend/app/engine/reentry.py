@@ -20,7 +20,7 @@ from typing import Any
 
 from app.schemas.config import TradingConfig
 
-WIN_EXITS = {"TAKE_PROFIT", "TRAILING_STOP", "MAX_HOLD"}
+WIN_EXITS = {"TAKE_PROFIT", "TRAILING_STOP", "MAX_HOLD", "BREAKEVEN_STOP"}
 BLOCKING_EXITS = {"MANUAL": "closed manually", "EMERGENCY": "emergency exit", "LIQUIDITY_DROP": "liquidity collapsed",
                   "EMERGENCY_CLOSE": "emergency exit"}
 IGNORED_EXITS = {"DEMO_END", "DEMO_RESET"}  # bookkeeping closes, not trading decisions

@@ -39,7 +39,7 @@ describe("FilterPanel", () => {
     render(<FilterPanel f={{ counts: { PASS: 1, REJECT: 2 }, recent: [
       { id: 1, symbol: "RUG", mint: "m", verdict: "REJECT", reasons: ["Mint authority is active"], risk_indicators: ["[warn] x"], facts: { liquidity_usd: 5 }, unavailable: ["lp_lock_status"], at: null },
     ] }} />);
-    expect(screen.getByText("2 rej")).toBeInTheDocument();
+    expect(screen.getByText("2 rejected")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Mint authority is active/ }));  // the reason expands; the name opens the coin
     expect(screen.getByText(/Unavailable: lp_lock_status/)).toBeInTheDocument();
     expect(screen.getByText(/not a safety guarantee/)).toBeInTheDocument();
@@ -60,7 +60,7 @@ describe("AnalystPanel", () => {
 
 describe("RiskPanel / EquityCurve", () => {
   it("renders unavailable states instead of numbers", () => {
-    render(<RiskPanel r={{ unavailable: "RpcError", halted: false, halt_reason: null }} positions={[]} />);
+    render(<RiskPanel r={{ unavailable: "RpcError", halted: false, halt_reason: null }} />);
     expect(screen.getByText(/Risk data unavailable/)).toBeInTheDocument();
     render(<EquityCurve points={[{ t: null, equity: 1 }]} />);
     expect(screen.getByText(/appears after ≥2 portfolio snapshots/)).toBeInTheDocument();
@@ -202,9 +202,8 @@ describe("Discovery and analysis panels", () => {
       assessment: { verdict: "insufficient_sample" } };
     const body = { overall: g, by_profile: { NEW_POOL: g }, by_entry: {}, by_exit_reason: {},
       rejections: { profiles: { DEX_SCALPING: { rejected: 9, passed_filters: 1, rejection_rate: 0.9, top_reasons: [["liquidity # < #", 7]] } } } };
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(body), { status: 200 }));
-    render(<AnalysisPanel />);
-    expect(await screen.findByText("NEW_POOL")).toBeInTheDocument();
+    render(<AnalysisPanel a={body as never} err={null} />);
+    expect(await screen.findByText("New pool")).toBeInTheDocument();
     expect(screen.getAllByText("too few trades to judge").length).toBe(2);
     expect(screen.getByText(/9 rejected, 1 passed/)).toBeInTheDocument();
   });
@@ -231,5 +230,24 @@ describe("Coin names open the coin details", () => {
     expect(sel.kind).toBe("flow");
     expect(sel.row.mint).toBe("UnknownMint111");
     expect(sel.row.symbol).toBe("2027");
+  });
+});
+
+describe("Signal lab and waiting coins", () => {
+  const side = (over = {}) => ({ n: 40, win_rate: 0.5, mean_pct: -4.2, ci95_pct: [-7, -1.4] as [number, number], verdict: "negative", ...over });
+
+  it("compares old and current rules and gives no verdict on a small sample", async () => {
+    const { SignalLabPanel } = await import("./SignalLab");
+    const g = { signals: 40, entered: 3, baseline: side(), current: side({ n: 12, mean_pct: 2.1, ci95_pct: null, verdict: "insufficient_sample" }) };
+    render(<SignalLabPanel error={null} lab={{ min_sample: 30, cost_pct: 3, track_minutes: 35, active: 2, incomplete: 0, overall: g, by_profile: {} }} />);
+    expect(screen.getByText("Losing")).toBeInTheDocument();
+    expect(screen.getByText("12 of 30 needed")).toBeInTheDocument();
+    expect(screen.getByText("+2.1%")).toBeInTheDocument();
+  });
+
+  it("lists coins that wait for a dip", async () => {
+    const { PositionsPanel } = await import("./Overview");
+    render(<PositionsPanel rows={[]} onChanged={() => {}} waiting={[{ mint: "MintABCDEF", signal_price_usd: 1, last_price_usd: 1.02, high_usd: 1.04, low_usd: 1.02, since: new Date().toISOString() }]} />);
+    expect(screen.getByText(/\+2\.0% since the signal/)).toBeInTheDocument();
   });
 });

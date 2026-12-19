@@ -9,6 +9,7 @@ const ALLOWED: RegExp[] = [
   /^discovery\/health$/,
   /^integrations$/,
   /^config$/,
+  /^config\/schema$/,
   /^opportunities\/\d+\/timeline$/,
   /^tokens\/[A-Za-z0-9]+\/technicals$/,
   /^control\/(kill-switch|resume|mode|scan-now|scan-pause|scan-start|live\/authorize|live\/revoke)$/,

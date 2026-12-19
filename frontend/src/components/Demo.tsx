@@ -96,35 +96,35 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
   const tone = (v: number | null | undefined) => (v == null ? "neutral" : v >= 0 ? "up" : "down");
 
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-5">
       <Panel title="Demo trading" accent="cyan"
         right={d && <span className="num text-[12px] text-muted">{d.phase === "FINISHED" ? "finished" : d.phase === "ENDING" ? "closing positions…" : `ends in ${remaining(d.ends_at, now)}`}</span>}>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-[13px] text-muted">
             Virtual balance ($)
             <input type="number" min={10} value={balance} onChange={(e) => setBalance(e.target.value)} disabled={busy}
-              className="num mt-1 block w-32 rounded border border-line bg-black/30 px-2 py-1.5 text-sm text-bone" />
+              className="num mt-1 block w-32 rounded-md bg-ink-950 px-2 py-1.5 text-sm text-bone" />
           </label>
           <label className="text-[13px] text-muted">
             Duration (hours)
             <input type="number" min={0.25} max={48} step={0.25} value={hours} onChange={(e) => setHours(e.target.value)} disabled={busy}
-              className="num mt-1 block w-24 rounded border border-line bg-black/30 px-2 py-1.5 text-sm text-bone" />
+              className="num mt-1 block w-24 rounded-md bg-ink-950 px-2 py-1.5 text-sm text-bone" />
           </label>
           <div className="flex gap-1">
             {PRESET_HOURS.map((h) => (
               <button key={h} onClick={() => setHours(String(h))} disabled={busy}
-                className={`rounded px-2 py-1.5 text-[13px] ${hours === String(h) ? "bg-cyan-400/15 text-cyanx ring-1 ring-cyan-400/50" : "text-muted hover:text-bone"}`}>
+                className={`rounded px-2 py-1.5 text-[13px] ${hours === String(h) ? "bg-ink-700 text-bone" : "text-muted hover:text-bone"}`}>
                 {h}h
               </button>
             ))}
           </div>
           <button onClick={start} disabled={busy}
-            className="rounded-md bg-cyan-500/20 px-4 py-1.5 text-[12px] font-semibold text-cyan-100 ring-1 ring-cyan-400/50 hover:bg-cyan-500/30 disabled:opacity-50">
+            className="rounded-md bg-neon px-4 py-2 text-[14px] font-medium text-ink-950 hover:brightness-110 disabled:opacity-50">
             {running ? "Restart demo" : "Start demo"}
           </button>
           {running && (
             <button onClick={stop} disabled={busy}
-              className="rounded-md bg-red-500/15 px-4 py-1.5 text-[12px] font-semibold text-down ring-1 ring-red-500/40 hover:bg-red-500/25 disabled:opacity-50">
+              className="rounded-md bg-ink-700 px-4 py-2 text-[14px] text-bone disabled:opacity-50">
               End now
             </button>
           )}
@@ -138,10 +138,10 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
 
       {d && rep && (
         <>
-          <Panel title={`Result · ${usd(d.starting_balance_usd)} for ${d.hours}h`} accent={(rep.pnl_usd ?? 0) >= 0 ? "up" : "down"}
+          <Panel title={`Result: ${usd(d.starting_balance_usd)} for ${d.hours} hours`} accent={(rep.pnl_usd ?? 0) >= 0 ? "up" : "down"}
             right={<span className="num text-[12px] text-faint">{time(d.started_at)} → {time(d.ended_at ?? d.ends_at)}</span>}>
-            <div className="mb-3 h-1.5 w-full overflow-hidden rounded bg-white/5" aria-label={`${elapsedPct.toFixed(0)}% of demo time elapsed`}>
-              <div className="h-full bg-cyan-400/70" style={{ width: `${elapsedPct}%` }} />
+            <div className="mb-3 h-1.5 w-full overflow-hidden rounded bg-ink-700" aria-label={`${elapsedPct.toFixed(0)}% of demo time elapsed`}>
+              <div className="h-full bg-cyanx" style={{ width: `${elapsedPct}%` }} />
             </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
               <Stat label="Equity" value={usd(rep.equity_usd)} tone={tone(rep.pnl_usd)} sub={`start ${usd(d.starting_balance_usd)}`} />
@@ -157,7 +157,7 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
             <div className="mt-3"><EquityCurve points={rep.equity_curve ?? []} /></div>
           </Panel>
 
-          <div className="grid gap-3 xl:grid-cols-3">
+          <div className="grid items-start gap-5 xl:grid-cols-3">
             <Panel title="Why it did (or didn't) trade" accent="ai">
               {f && (
                 <ul className="num space-y-1.5 text-[12px] text-muted">
@@ -188,7 +188,7 @@ export function Demo({ onChanged }: { onChanged: () => void }) {
                       <tr key={t.id} className="border-t border-line/60">
                         <td className="py-1 text-bone">{t.symbol ?? t.mint.slice(0, 6)}</td>
                         <td>{time(t.opened_at)}</td>
-                        <td>{t.status === "CLOSED" ? time(t.closed_at) : <span className="text-cyan-300">open</span>}</td>
+                        <td>{t.status === "CLOSED" ? time(t.closed_at) : <span className="text-cyanx">open</span>}</td>
                         <td className="text-right">{usd(t.cost_usd)}</td>
                         <td className={`text-right ${(t.pnl_usd ?? 0) >= 0 ? "text-up" : "text-down"}`}>{signedUsd(t.pnl_usd)}</td>
                         <td className={`text-right ${(t.pnl_pct ?? 0) >= 0 ? "text-up" : "text-down"}`}>{pct(t.pnl_pct, 1, true)}</td>

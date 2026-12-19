@@ -222,8 +222,27 @@ class Position(Base, TimestampMixin):
     exit_reason: Mapped[str | None] = mapped_column(String(32))
     strategy: Mapped[str] = mapped_column(String(16), default="STANDARD", server_default="STANDARD")
     profile: Mapped[str | None] = mapped_column(String(32))  # SNIPE profile the position was opened under
+    # a partial take-profit: qty_raw is what is still held; cost_usd / entry_fees_usd stay those of the whole position
+    partial_proceeds_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    partial_fees_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    partial_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     entry_liquidity_usd: Mapped[float | None] = mapped_column(Float)  # for liquidity-collapse exits and re-entry checks
     token: Mapped[Token] = relationship(lazy="joined")
+
+
+class SignalOutcome(Base, TimestampMixin):
+    """What the price did after an entry signal, bought or not (engine/signal_lab.py)."""
+    __tablename__ = "signal_outcomes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mint: Mapped[str] = mapped_column(String(64))
+    symbol: Mapped[str | None] = mapped_column(String(64))
+    profile: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16), index=True)  # ACTIVE | DONE | INCOMPLETE
+    entered: Mapped[bool] = mapped_column(Boolean, default=False)
+    path: Mapped[list[Any]] = mapped_column(JSON, default=list)  # [[seconds since the signal, price], ...]
+    baseline: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    current: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PaperAccount(Base, TimestampMixin):

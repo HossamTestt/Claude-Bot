@@ -102,6 +102,24 @@ def snipe_realness_issues(cand: Candidate, sec: SecurityReport, cfg: TradingConf
     return out
 
 
+def flow_precheck(profile: SnipeProfile, cand: Candidate, cfg: TradingConfig) -> tuple[bool, str]:
+    """The order-flow half of the chart-based entry signals. Runs before candles are requested (the chart API is rate
+    limited), so coins that cannot pass anyway do not use up the budget."""
+    m = cand.market
+    buys, sells, chg = m.buys_m5, m.sells_m5, m.price_change_m5
+    if buys is None or sells is None or chg is None:
+        return False, "5-minute buys/sells/price change unavailable"
+    scalp = profile == SnipeProfile.DEX_SCALPING
+    min_buys, ratio = (cfg.scalp_min_buys_m5, cfg.scalp_min_buy_ratio) if scalp else (cfg.snipe_min_buys_m5, cfg.snipe_min_buy_ratio)
+    if chg > cfg.snipe_max_m5_change_pct:
+        return False, f"5m change {chg:+.1f}% > {cfg.snipe_max_m5_change_pct:g}% (too vertical, no chasing)"
+    if scalp and chg <= 0:
+        return False, f"5m price {chg:+.1f}% not turning up"
+    if buys < min_buys or buys < ratio * max(sells, 1):
+        return False, f"buy pressure {buys}/{sells} below {min_buys} buys / {ratio:g}x"
+    return True, ""
+
+
 def snipe_entry_signal(cand: Candidate, cfg: TradingConfig, ta: dict[str, Any] | None) -> tuple[bool, str]:
     """Entry = live buy pressure + a technical setup with room to the take-profit.
 
@@ -294,6 +312,10 @@ class PositionView:
     strategy: str = Strategy.STANDARD.value
     profile: str | None = None
     entry_liquidity_usd: float | None = None
+    partial_done: bool = False
+
+
+BREAKEVEN_BUFFER_PCT = 0.5  # the break-even stop sits this much above the entry, to cover the exit itself
 
 
 @dataclass
@@ -301,7 +323,9 @@ class PositionUpdate:
     high_water: float
     trailing_active: bool
     trailing_stop_price: float | None
+    stop_loss_price: float
     exit_reason: str | None = None
+    partial: bool = False  # take the partial profit now, keep the rest
 
 
 class RiskManager(BaseAgent):
@@ -397,6 +421,8 @@ class RiskManager(BaseAgent):
             pf.cash_usd,
             liq * cfg.max_pool_share_pct / 100,
         )
+        if sp["risk_per_trade_pct"]:  # a wider stop gets a smaller position, so every stop costs about the same
+            size = min(size, pf.equity_usd * sp["risk_per_trade_pct"] / sp["stop_loss_pct"])
         exposure_room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd  # global limit (all profiles together)
         prof_exp = cfg.snipe_profile_max_exposure_pct.get(prof) if prof else None
         if prof_exp is not None:
@@ -437,7 +463,8 @@ class RiskManager(BaseAgent):
         the peak (high_water) and the trailing stop are persisted on the position, so they survive restarts.
         The trail only ever moves up. It widens with recent volatility (up to 2x the configured distance) and,
         for SNIPE positions, fires `trailing_exec_buffer_pct` early to absorb the delay between check and sell.
-        Order: stop-loss → liquidity collapse → trailing stop → take-profit → max hold."""
+        Order: stop-loss → liquidity collapse → trailing stop → take-profit → stalled → max hold → partial profit.
+        The stop only moves up: to break-even once the position has gained breakeven_trigger_pct."""
         now = now or datetime.now(UTC)
         sp = strategy_params(cfg, p.strategy, p.profile)
         hw = max(p.high_water, price)
@@ -448,10 +475,13 @@ class RiskManager(BaseAgent):
             if volatility_pct:
                 dist = min(dist * 2, max(dist, cfg.trailing_volatility_mult * volatility_pct))
             trail_px = max(trail_px or 0.0, hw * (1 - dist / 100))
-        upd = PositionUpdate(high_water=hw, trailing_active=trailing_active, trailing_stop_price=trail_px)
+        upd = PositionUpdate(high_water=hw, trailing_active=trailing_active, trailing_stop_price=trail_px, stop_loss_price=p.stop_loss_price)
+        if sp["breakeven_trigger_pct"] and hw >= p.entry_price * (1 + sp["breakeven_trigger_pct"] / 100):
+            upd.stop_loss_price = max(p.stop_loss_price, p.entry_price * (1 + BREAKEVEN_BUFFER_PCT / 100))
+        age_min = (now - p.opened_at).total_seconds() / 60
         drop = sp["liquidity_drop_exit_pct"]
-        if price <= p.stop_loss_price:
-            upd.exit_reason = "STOP_LOSS"
+        if price <= upd.stop_loss_price:
+            upd.exit_reason = "BREAKEVEN_STOP" if upd.stop_loss_price >= p.entry_price else "STOP_LOSS"
         elif (drop and p.entry_liquidity_usd and liquidity_usd is not None
               and liquidity_usd < p.entry_liquidity_usd * (1 - drop / 100)):
             upd.exit_reason = "LIQUIDITY_DROP"
@@ -459,6 +489,10 @@ class RiskManager(BaseAgent):
             upd.exit_reason = "TRAILING_STOP"
         elif p.take_profit_price is not None and price >= p.take_profit_price:
             upd.exit_reason = "TAKE_PROFIT"
-        elif (now - p.opened_at).total_seconds() >= sp["max_hold_minutes"] * 60:
+        elif sp["stall_exit_minutes"] and age_min >= sp["stall_exit_minutes"] and hw < p.entry_price * (1 + sp["stall_min_gain_pct"] / 100):
+            upd.exit_reason = "STALLED"
+        elif age_min >= sp["max_hold_minutes"]:
             upd.exit_reason = "MAX_HOLD"
+        elif sp["partial_tp_trigger_pct"] and not p.partial_done and price >= p.entry_price * (1 + sp["partial_tp_trigger_pct"] / 100):
+            upd.partial = True
         return upd

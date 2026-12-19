@@ -2,11 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import { age, ago, pct, price, scoreColor, short, signedUsd, time, usd } from "@/lib/format";
-import type { AnalystRow, Dashboard, FilterRow, FlowRow, Integration, LogRow, PositionRow, Proposal, PumpFeedRow } from "@/lib/types";
+import { age, ago, pct, scoreColor, short, signedUsd, time, usd } from "@/lib/format";
+import type { AnalystRow, Dashboard, FilterRow, FlowRow, Integration, LogRow, Proposal, PumpFeedRow } from "@/lib/types";
 import { CoinLink, type SelectedToken } from "./TokenDetailModal";
 import { EquityCurve } from "./EquityCurve";
-import { Badge, Empty, Meter, Panel, Stat } from "./ui";
+import { Badge, Empty, humanize, Meter, Panel, Segmented, Stat } from "./ui";
 
 const STATE_TONE: Record<string, string> = {
   FILTER_REJECTED: "text-down",
@@ -35,33 +35,18 @@ export function MarketFlow({
   const pumpCount = pumpFeed?.length ?? 0;
   return (
     <Panel
-      title="Coins the bot is looking at" note="Click a coin to see its chart, checks and what the bot decided"
-      accent="cyan"
+      title="Coins the bot is looking at" note="Open a coin to see its chart, checks and what the bot decided"
       right={
-        <div className="flex items-center gap-1.5 text-[12px]">
-          <button
-            type="button"
-            onClick={() => setView("pipeline")}
-            className={`rounded px-2 py-0.5 font-medium transition ${view === "pipeline" ? "bg-cyanx/25 text-cyanx ring-1 ring-cyanx/40" : "text-muted hover:text-bone"}`}
-          >
-            Pipeline {rows ? `(${rows.length})` : ""}
-          </button>
-          <button
-            type="button"
-            onClick={() => setView("pump")}
-            className={`rounded px-2 py-0.5 font-medium transition ${view === "pump" ? "bg-emerald-500/25 text-up ring-1 ring-emerald-400/40" : "text-muted hover:text-bone"}`}
-          >
-            Pump.fun Live ({pumpCount})
-          </button>
-        </div>
+        <Segmented label="Coin list" value={view} onChange={setView}
+          options={[["pipeline", `Checked${rows ? ` (${rows.length})` : ""}`], ["pump", `Pump.fun live (${pumpCount})`]]} />
       }
       bodyClass="p-0"
     >
       {view === "pump" ? (
         !pumpFeed ? <Empty>Loading…</Empty> : pumpFeed.length === 0 ? <Empty>Waiting for live PumpPortal WebSocket events…</Empty> : (
-          <div className="scroll-thin max-h-[460px] overflow-auto">
-            <table className="w-full text-left text-[13px]">
-              <thead className="sticky top-0 bg-ink-850 text-[12px] text-muted">
+          <div className="scroll-thin max-h-[560px] overflow-auto">
+            <table className="w-full text-left text-[14px]">
+              <thead className="sticky top-0 bg-ink-850 text-[13px] text-muted [&_th]:font-normal">
                 <tr>
                   <th className="px-4 py-2.5">Token</th><th className="px-3">Event</th><th className="px-3">Pool</th>
                   <th className="px-3 text-right">MCap (SOL)</th><th className="px-3 text-right">Init Buy (SOL)</th><th className="px-3 text-right">Seen</th>
@@ -79,8 +64,8 @@ export function MarketFlow({
                       <div className="text-[12px] text-muted" title={p.mint}>{short(p.mint)}</div>
                     </td>
                     <td className="px-3">
-                      <span className={`rounded px-1.5 py-0.5 text-[12px] font-semibold ${p.tx_type === "migrate" ? "bg-purple-500/25 text-ai" : "bg-emerald-500/25 text-up"}`}>
-                        {p.tx_type}
+                      <span className={`rounded px-1.5 py-0.5 text-[12px] ${p.tx_type === "migrate" ? "bg-cyanx/15 text-cyanx" : "bg-ink-700 text-muted"}`}>
+                        {p.tx_type === "migrate" ? "graduated" : "new coin"}
                       </span>
                     </td>
                     <td className="px-3 text-bone">{p.pool}</td>
@@ -94,9 +79,9 @@ export function MarketFlow({
           </div>
         )
       ) : !rows ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No tokens discovered yet. The Scout runs on the configured scan interval.</Empty> : (
-        <div className="scroll-thin max-h-[460px] overflow-auto">
-          <table className="w-full text-left text-[13px]">
-            <thead className="sticky top-0 bg-ink-850 text-[12px] text-muted">
+        <div className="scroll-thin max-h-[560px] overflow-auto">
+          <table className="w-full text-left text-[14px]">
+            <thead className="sticky top-0 bg-ink-850 text-[13px] text-muted [&_th]:font-normal">
               <tr>
                 <th className="px-4 py-2.5">Token</th><th className="px-3">Age</th><th className="px-3 text-right">MCap</th>
                 <th className="px-3 text-right">Liquidity</th><th className="px-3 text-right">Vol 1h</th><th className="px-3 text-right">1h</th>
@@ -111,8 +96,8 @@ export function MarketFlow({
                   className="cursor-pointer border-t border-line/70 transition hover:bg-ink-700/60"
                 >
                   <td className="px-4 py-2.5">
-                    <div className="font-semibold text-bone">{r.symbol ?? "?"}</div>
-                    <div className="text-[12px] text-muted" title={r.mint}>{short(r.mint)} · {ago(r.discovered_at)}</div>
+                    <div className="font-semibold text-bone"><button type="button" className="hover:underline">{r.symbol ?? "?"}</button></div>
+                    <div className="text-[12px] text-muted" title={r.mint}>{ago(r.discovered_at)}</div>
                   </td>
                   <td className="px-3 text-bone">{age(r.age_minutes)}</td>
                   <td className="px-3 text-right text-bone">{usd(r.market_cap_usd)}</td>
@@ -120,7 +105,7 @@ export function MarketFlow({
                   <td className="px-3 text-right text-bone">{usd(r.volume_h1)}</td>
                   <td className={`px-2 text-right ${r.price_change_h1 === null ? "text-muted" : r.price_change_h1 >= 0 ? "text-up" : "text-down"}`}>{pct(r.price_change_h1, 1, true)}</td>
                   <td className={`px-2 text-right font-bold ${scoreColor(r.score)}`}>{r.score === null ? "—" : r.score.toFixed(0)}</td>
-                  <td className={`px-3 text-[12px] font-medium ${STATE_TONE[r.state] ?? "text-muted"}`}>{r.state.replaceAll("_", " ")}</td>
+                  <td className={`px-3 text-[13px] whitespace-nowrap ${STATE_TONE[r.state] ?? "text-muted"}`}>{humanize(r.state)}</td>
                 </tr>
               ))}
             </tbody>
@@ -187,7 +172,7 @@ export function ScoutPanel({ d, onSelect }: { d: Dashboard | null; onSelect?: (s
             <div className="mb-1 flex items-center justify-between text-[12px] text-muted">
               <span>Best scores right now</span>
               <span className={st?.autonomous ? "text-up" : "text-caution"}>
-                {st?.autonomous ? "Auto-trade ON" : "Signal-only"}
+                {st?.autonomous ? "Trades automatically" : "Signals only"}
               </span>
             </div>
             {opps.length === 0 ? <div className="text-[13px] text-muted">Waiting for a token to pass Filter &amp; get scored…</div> : (
@@ -200,7 +185,7 @@ export function ScoutPanel({ d, onSelect }: { d: Dashboard | null; onSelect?: (s
                   >
                     <span className="font-semibold text-bone">{o.symbol ?? "?"}</span>
                     <span className={`num font-bold ${scoreColor(o.score)}`}>{o.score.toFixed(1)}</span>
-                    {st?.strategy === "SNIPE" ? <span className="text-[12px] text-faint">score</span> : <Badge kind={o.tier}>{o.tier}</Badge>}
+                    {st?.strategy !== "SNIPE" && <Badge kind={o.tier}>{o.tier}</Badge>}
                   </li>
                 ))}
               </ul>
@@ -217,20 +202,20 @@ export function FilterPanel({ f, onOpen }: { f: Dashboard["filter"] | undefined;
   const [open, setOpen] = useState<number | null>(null);
   return (
     <Panel title="Safety checks" note="Can the coin be sold, is it real" right={f && (
-      <div className="num flex gap-2 text-[12px]">
-        <span className="text-up">{f.counts.PASS ?? 0} pass</span>
-        <span className="text-down">{f.counts.REJECT ?? 0} rej</span>
-        <span className="text-caution">{f.counts.REVIEW ?? 0} rev</span>
+      <div className="num flex gap-3 text-[13px]">
+        <span className="text-up">{f.counts.PASS ?? 0} passed</span>
+        <span className="text-down">{f.counts.REJECT ?? 0} rejected</span>
+        <span className="text-caution">{f.counts.REVIEW ?? 0} to review</span>
       </div>
     )} bodyClass="p-0">
       {!f ? <Empty>Loading…</Empty> : f.recent.length === 0 ? <Empty>No security checks yet.</Empty> : (
-        <ul className="scroll-thin max-h-[380px] divide-y divide-line/60 overflow-auto">
+        <ul className="scroll-thin max-h-[70vh] divide-y divide-line/60 overflow-auto">
           {f.recent.map((r: FilterRow) => (
             <li key={r.id} className="px-4 py-2.5">
               <div className="flex w-full items-center gap-2">
                 <Badge kind={r.verdict}>{r.verdict}</Badge>
                 <CoinLink mint={r.mint} symbol={r.symbol ?? short(r.mint)} onOpen={onOpen} className="shrink-0 text-[13px] font-semibold text-bone" />
-                <button className="min-w-0 flex-1 truncate text-left text-[12px] text-faint hover:text-muted" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                <button className="min-w-0 flex-1 truncate text-left text-[13px] text-muted hover:text-bone" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
                   {r.reasons[0] ?? "no rejection rule fired on available data"}
                 </button>
               </div>
@@ -275,7 +260,7 @@ export function AnalystPanel({ rows, snipe = false, onOpen }: { rows: AnalystRow
               <div className="text-[12px] text-faint">{short(a.mint)} · {ago(a.at)}</div>
             </div>
             <div className="text-right">
-              <div className={`num text-3xl leading-none font-light ${scoreColor(a.score)}`}>{a.score.toFixed(1)}</div>
+              <div className={`num text-3xl leading-none font-semibold ${scoreColor(a.score)}`}>{a.score.toFixed(1)}</div>
               <div className="mt-1 flex items-center justify-end gap-1">{snipe ? null : <Badge kind={a.tier}>{a.tier}</Badge>}<span className="num text-[12px] text-faint">conf {(a.confidence * 100).toFixed(0)}%</span></div>
             </div>
           </div>
@@ -284,7 +269,7 @@ export function AnalystPanel({ rows, snipe = false, onOpen }: { rows: AnalystRow
               <div key={f.name} className="grid grid-cols-[96px_1fr_34px] items-center gap-2 text-[12px]" title={f.note}>
                 <span className="truncate text-muted">{FACTOR_LABEL[f.name] ?? f.name}</span>
                 {f.score === null ? <span className="text-faint italic">data unavailable</span> : (
-                  <div className="h-1.5 overflow-hidden rounded bg-ink-700"><div className="h-full bg-gradient-to-r from-ai to-neon" style={{ width: `${f.score}%` }} /></div>
+                  <div className="h-1.5 overflow-hidden rounded bg-ink-700"><div className="h-full rounded bg-cyanx" style={{ width: `${f.score}%` }} /></div>
                 )}
                 <span className="num text-right text-muted">{f.score === null ? "—" : f.score.toFixed(0)}</span>
               </div>
@@ -304,41 +289,30 @@ export function AnalystPanel({ rows, snipe = false, onOpen }: { rows: AnalystRow
 }
 
 // ------------------------------------------------------------------ risk
-export function RiskPanel({ r, positions }: { r: Dashboard["risk"] | undefined; positions: PositionRow[] | undefined }) {
+export function RiskPanel({ r }: { r: Dashboard["risk"] | undefined }) {
   return (
-    <Panel title="Risk limits" note="For the active strategy" right={r?.halted ? <Badge kind="HALTED">HALTED</Badge> : r ? <Badge kind="OK">ARMED</Badge> : null}>
+    <Panel title="Risk limits" right={r?.halted ? <Badge kind="HALTED">Halted</Badge> : r ? <Badge kind="OK">Active</Badge> : null}>
       {!r ? <Empty>Loading…</Empty> : r.unavailable ? <Empty>Risk data unavailable ({r.unavailable}).</Empty> : (
-        <div className="space-y-2.5 text-[13px]">
+        <div className="space-y-4 text-[14px]">
           <div>
-            <div className="mb-1 flex justify-between"><span className="text-muted">Exposure</span><span className="num text-bone">{pct(r.exposure_pct)} / {pct(r.max_exposure_pct, 0)}</span></div>
+            <div className="mb-1 flex justify-between"><span className="text-muted">Money in open trades</span><span className="num text-bone">{pct(r.exposure_pct)} of {pct(r.max_exposure_pct, 0)}</span></div>
             <Meter value={r.exposure_pct} max={r.max_exposure_pct} label="Portfolio exposure" />
           </div>
           <div>
-            <div className="mb-1 flex justify-between"><span className="text-muted">Daily drawdown</span><span className="num text-bone">{pct(r.daily_drawdown_pct, 2)} / {pct(r.max_daily_drawdown_pct, 1)}</span></div>
+            <div className="mb-1 flex justify-between"><span className="text-muted">Lost today</span><span className="num text-bone">{pct(r.daily_drawdown_pct, 2)} of {pct(r.max_daily_drawdown_pct, 1)}</span></div>
             <Meter value={r.daily_drawdown_pct} max={r.max_daily_drawdown_pct} label="Daily drawdown" />
           </div>
           <div className="grid grid-cols-3 gap-2">
-            <Stat label="Risk capacity" value={usd(r.exposure_capacity_usd)} />
-            <Stat label="Slots" value={`${r.positions_capacity}/${r.max_open_positions}`} />
-            <Stat label="Loss streak" value={`${r.consecutive_losses}/${r.max_consecutive_losses}`} tone={(r.consecutive_losses ?? 0) > 0 ? "down" : undefined} />
+            <Stat label="Can still invest" value={usd(r.exposure_capacity_usd)} />
+            <Stat label="Free slots" value={`${r.positions_capacity} of ${r.max_open_positions}`} />
+            <Stat label="Losses in a row" value={`${r.consecutive_losses} of ${r.max_consecutive_losses}`} tone={(r.consecutive_losses ?? 0) > 0 ? "down" : undefined} />
           </div>
-          <div className="num grid grid-cols-4 gap-1 rounded border border-line/70 bg-ink-900/60 p-1.5 text-center text-[12px]">
-            <div><div className="text-faint">SL</div><div className="text-down">-{r.stop_loss_pct}%</div></div>
-            <div><div className="text-faint">TP</div><div className="text-up">+{r.take_profit_pct}%</div></div>
-            <div><div className="text-faint">TRAIL@</div><div className="text-cyanx">+{r.trailing_activation_pct}%</div></div>
-            <div><div className="text-faint">SIZE</div><div className="text-bone">{r.max_position_pct}%</div></div>
-          </div>
-          {positions && positions.length > 0 && (
-            <div className="space-y-0.5">
-              {positions.map((p) => (
-                <div key={p.id} className="num flex justify-between text-[12px]">
-                  <span className="text-muted">{p.symbol}</span>
-                  <span className="text-down">SL {price(p.trailing_active && p.trailing_stop_price_usd ? p.trailing_stop_price_usd : p.stop_loss_price_usd)}</span>
-                  <span className="text-up">TP {price(p.take_profit_price_usd)}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <dl className="num grid grid-cols-2 gap-x-6 gap-y-1.5 border-t border-line pt-4 text-[14px]">
+            <div className="flex justify-between"><dt className="text-muted">Stop-loss</dt><dd>-{r.stop_loss_pct}%</dd></div>
+            <div className="flex justify-between"><dt className="text-muted">Target</dt><dd>+{r.take_profit_pct}%</dd></div>
+            <div className="flex justify-between"><dt className="text-muted">Trailing from</dt><dd>+{r.trailing_activation_pct}%</dd></div>
+            <div className="flex justify-between"><dt className="text-muted">Trade size</dt><dd>{r.max_position_pct}%</dd></div>
+          </dl>
         </div>
       )}
     </Panel>
@@ -356,22 +330,22 @@ export function LoggerPanel({ logs }: { logs: LogRow[] | undefined }) {
   return (
     <Panel title="Event log" bodyClass="p-0" right={
       <div className="flex gap-1">
-        <select aria-label="Filter by agent" className="rounded border border-line bg-ink-850 px-1 text-[12px] text-muted" value={agent} onChange={(e) => setAgent(e.target.value)}>
+        <select aria-label="Filter by agent" className="rounded-md bg-ink-950 px-2 py-1 text-[13px] text-bone" value={agent} onChange={(e) => setAgent(e.target.value)}>
           <option>ALL</option>{agents.map((a) => <option key={a}>{a}</option>)}
         </select>
-        <select aria-label="Filter by level" className="rounded border border-line bg-ink-850 px-1 text-[12px] text-muted" value={level} onChange={(e) => setLevel(e.target.value)}>
+        <select aria-label="Filter by level" className="rounded-md bg-ink-950 px-2 py-1 text-[13px] text-bone" value={level} onChange={(e) => setLevel(e.target.value)}>
           {["ALL", "INFO", "WARNING", "ERROR", "CRITICAL"].map((l) => <option key={l}>{l}</option>)}
         </select>
       </div>
     }>
       {!logs ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No events.</Empty> : (
-        <ol className="scroll-thin num max-h-[420px] overflow-auto px-3 py-1.5 text-[12.5px] leading-[1.55]" aria-live="polite">
+        <ol className="scroll-thin num max-h-[420px] overflow-auto px-3 py-1.5 text-[13px] leading-[1.6]" aria-live="polite">
           {rows.map((l) => (
             <li key={l.id} className="flex gap-2">
               <span className="shrink-0 text-faint">{time(l.at)}</span>
-              <span className={`w-14 shrink-0 ${LVL[l.level] ?? "text-muted"}`}>{l.level}</span>
-              <span className="w-20 shrink-0 text-cyanx/80">{l.agent}</span>
-              <span className="break-words text-muted">{l.message}</span>
+              <span className={`w-16 shrink-0 ${LVL[l.level] ?? "text-muted"}`}>{humanize(l.level)}</span>
+              <span className="hidden w-24 shrink-0 text-muted sm:block">{humanize(l.agent)}</span>
+              <span className="min-w-0 break-words text-bone">{l.message}</span>
             </li>
           ))}
         </ol>
@@ -392,8 +366,8 @@ export function PerformancePanel({ d }: { d: Dashboard | null }) {
             <Stat label="Win rate" value={p.win_rate === null ? "n/a" : pct(p.win_rate * 100, 1)} />
             <Stat label="Realized" value={signedUsd(p.realized_pnl_usd)} tone={p.realized_pnl_usd >= 0 ? "up" : "down"} />
             <Stat label="Unrealized" value={signedUsd(p.unrealized_pnl_usd ?? null)} tone={(p.unrealized_pnl_usd ?? 0) >= 0 ? "up" : "down"} />
-            <Stat label="Profit factor" value={p.profit_factor === null ? "n/a" : typeof p.profit_factor === "number" ? p.profit_factor.toFixed(2) : "∞"} />
-            <Stat label="Max DD" value={p.max_drawdown_equity_pct === null ? "n/a" : pct(p.max_drawdown_equity_pct, 2)} tone="down" sub={`fees ${usd(p.total_fees_usd)}`} />
+            <Stat label="Profit factor" value={p.profit_factor === null ? "n/a" : typeof p.profit_factor === "number" ? p.profit_factor.toFixed(2) : "no losses"} />
+            <Stat label="Deepest fall" value={p.max_drawdown_equity_pct === null ? "n/a" : pct(p.max_drawdown_equity_pct, 2)} tone="down" sub={`fees ${usd(p.total_fees_usd)}`} />
           </div>
           <div className="grid grid-cols-2 gap-2 text-[13px]">
             <div className="rounded border border-line/70 bg-ink-900/50 px-2 py-1"><span className="text-faint">Best </span><span className="num text-up">{p.best_trade ? `${p.best_trade.symbol} ${signedUsd(p.best_trade.pnl_usd)}` : "n/a"}</span></div>
@@ -445,8 +419,8 @@ export function ProposalsPanel({ rows, mode, onChanged }: { rows: Proposal[] | u
               <span className="num text-muted">{usd(p.size_usd)}</span>
               <span className="text-[12px] text-faint">exec {p.mode} · expires {time(p.expires_at)}</span>
               <span className="ml-auto flex gap-1">
-                <button disabled={busy === p.id} onClick={() => decide(p.id, "approve")} className="rounded border border-emerald-500/60 px-2 py-0.5 text-[12px] text-up hover:bg-emerald-500/10 disabled:opacity-40">Approve</button>
-                <button disabled={busy === p.id} onClick={() => decide(p.id, "reject")} className="rounded border border-red-500/60 px-2 py-0.5 text-[12px] text-down hover:bg-red-500/10 disabled:opacity-40">Reject</button>
+                <button disabled={busy === p.id} onClick={() => decide(p.id, "approve")} className="rounded-md bg-neon px-3 py-1.5 text-[13px] font-medium text-ink-950 hover:brightness-110 disabled:opacity-40">Approve</button>
+                <button disabled={busy === p.id} onClick={() => decide(p.id, "reject")} className="rounded-md bg-ink-700 px-3 py-1.5 text-[13px] text-bone disabled:opacity-40">Reject</button>
               </span>
             </li>
           ))}
@@ -465,9 +439,9 @@ export function IntegrationsPanel({ rows }: { rows: Integration[] | undefined })
         <ul className="space-y-1 text-[13px]">
           {rows.map((i) => (
             <li key={i.name} className="flex items-center gap-2" title={i.last_error ?? undefined}>
-              <Badge kind={i.status}>{i.status === "UNCONFIGURED" ? "NEEDS CREDENTIALS" : i.status}</Badge>
+              <Badge kind={i.status}>{i.status === "UNCONFIGURED" ? "Needs a key" : i.status}</Badge>
               <span className="text-bone">{i.name}</span>
-              <span className="num ml-auto text-[12px] text-faint">{i.latency_ms !== null ? `${i.latency_ms}ms · ` : ""}{i.success_count}✓ {i.error_count}✗</span>
+              <span className="num ml-auto text-[12px] text-faint">{i.latency_ms !== null ? `${i.latency_ms} ms, ` : ""}{i.success_count} ok, {i.error_count} failed</span>
             </li>
           ))}
         </ul>

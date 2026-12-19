@@ -221,6 +221,17 @@ class TradingConfig(BaseModel):
     trailing_exec_buffer_pct: float = Field(0.5, ge=0, le=10)  # trail fires this much earlier (exit delay / slippage)
     trailing_volatility_mult: float = Field(2.0, ge=0, le=10)  # trail distance ≥ mult × recent per-check move (0 = off)
     liquidity_drop_exit_pct: float = Field(40.0, gt=0, le=100)  # pool liquidity down this much vs entry → exit now
+    # --- sharper entries and exits for SNIPE trades (off by default; SCALP_V2 below switches them on for paper tests) ---
+    max_quote_deviation_pct: float = Field(0.0, ge=0, le=50)  # executable buy price may differ this much from the displayed one (0 = off)
+    entry_confirm_enabled: bool = False  # a signal arms the coin; it is bought on a dip + turn up (engine/entry_timing.py)
+    entry_pullback_pct: float = Field(1.5, gt=0, le=20)
+    entry_confirm_seconds: int = Field(120, ge=20, le=900)
+    risk_per_trade_pct: float = Field(0.0, ge=0, le=5)  # size so that a stop-loss costs about this % of equity (0 = off)
+    partial_tp_trigger_pct: float = Field(0.0, ge=0, le=300)  # sell part of the position at this gain (0 = off)
+    partial_tp_sell_pct: float = Field(50.0, ge=10, le=90)
+    breakeven_trigger_pct: float = Field(0.0, ge=0, le=300)  # after this gain the stop moves up to the entry price (0 = off)
+    stall_exit_minutes: float = Field(0.0, ge=0, le=240)  # leave when the trade has gone nowhere for this long (0 = off) ...
+    stall_min_gain_pct: float = Field(3.0, ge=0, le=100)  # ... meaning it never gained this much
     # re-entry engine (another trade on a token we already traded)
     reentry_max_pullback_pct: float = Field(30.0, gt=0, le=95)  # deeper dip = the token deteriorated
     reentry_min_liquidity_ratio: float = Field(0.7, gt=0, le=2)  # liquidity now vs at the previous entry
@@ -301,7 +312,9 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
             "max_hold_minutes": cfg.max_hold_minutes, "min_liquidity_usd": cfg.filters.min_liquidity_usd,
             "cooldown_minutes": cfg.token_cooldown_minutes, "reprocess_minutes": cfg.reprocess_after_minutes,
             "max_consecutive_losses": cfg.max_consecutive_losses, "max_daily_drawdown_pct": cfg.max_daily_drawdown_pct,
-            "trailing_exec_buffer_pct": 0.0, "liquidity_drop_exit_pct": 0.0,
+            "trailing_exec_buffer_pct": 0.0, "liquidity_drop_exit_pct": 0.0, "risk_per_trade_pct": 0.0,
+            "partial_tp_trigger_pct": 0.0, "partial_tp_sell_pct": 0.0, "breakeven_trigger_pct": 0.0,
+            "stall_exit_minutes": 0.0, "stall_min_gain_pct": 0.0,
         }
     sp = {
         "position_pct": cfg.snipe_position_pct, "max_position_usd": cfg.snipe_max_position_usd,
@@ -313,6 +326,10 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
         "reprocess_minutes": cfg.snipe_recheck_minutes,
         "max_consecutive_losses": cfg.snipe_max_consecutive_losses, "max_daily_drawdown_pct": cfg.snipe_max_daily_drawdown_pct,
         "trailing_exec_buffer_pct": cfg.trailing_exec_buffer_pct, "liquidity_drop_exit_pct": cfg.liquidity_drop_exit_pct,
+        "risk_per_trade_pct": cfg.risk_per_trade_pct,
+        "partial_tp_trigger_pct": cfg.partial_tp_trigger_pct, "partial_tp_sell_pct": cfg.partial_tp_sell_pct,
+        "breakeven_trigger_pct": cfg.breakeven_trigger_pct,
+        "stall_exit_minutes": cfg.stall_exit_minutes, "stall_min_gain_pct": cfg.stall_min_gain_pct,
     }
     if profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH:
         sp["min_liquidity_usd"] = 0.0  # bonding curve: liquidity is checked as real SOL reserves + round-trip cost
@@ -406,14 +423,26 @@ PHASE2_REFERENCE: dict = {
     "snipe_profile_max_open": {p: 1 for p in ALL_SNIPE_PROFILES},
     "snipe_profile_max_exposure_pct": {p: 3.0 for p in ALL_SNIPE_PROFILES},
 }
+# Rules agreed with the user on 2026-12-20 as a PAPER experiment after 28 losing paper trades. Not proven values: the signal
+# lab (engine/signal_lab.py) compares them with the old rules. Migration 2 applies them once to a saved PAPER setup.
+SCALP_V2_ID = "scalp-v2"
+SCALP_V2: dict = {
+    "max_quote_deviation_pct": 5.0, "entry_confirm_enabled": True, "entry_pullback_pct": 1.5, "entry_confirm_seconds": 120,
+    "risk_per_trade_pct": 0.6, "partial_tp_trigger_pct": 10.0, "partial_tp_sell_pct": 50.0, "breakeven_trigger_pct": 8.0,
+    "stall_exit_minutes": 6.0, "stall_min_gain_pct": 3.0,
+}
+# existing settings, key -> (old default, new value): the migration only changes one that is still at the old default
+SCALP_V2_IF_DEFAULT: dict = {"monitor_interval_seconds": (10, 4), "paper_execution_delay_ms": (0, 800), "paper_swap_failure_pct": (0.0, 5.0)}
 PRESETS: dict[str, dict] = {
     PHASE2_REFERENCE_ID: {"title": "Reference paper settings (all four SNIPE profiles)", "values": PHASE2_REFERENCE},
     PAPER_TEST_PRESET_2_ID: {"title": "Looser entry filters, risk limits unchanged", "values": PAPER_TEST_PRESET_2},
     PAPER_TEST_PRESET_3_ID: {"title": "Pump.fun early launch only, larger positions", "values": PAPER_TEST_PRESET_3},
+    SCALP_V2_ID: {"title": "Scalp v2: confirmed entries, partial profit, break-even stop",
+                  "values": {**SCALP_V2, **{k: new for k, (_old, new) in SCALP_V2_IF_DEFAULT.items()}}},
 }
 LEGACY_PRESET_MARKERS = {"preset_applied": PAPER_TEST_PRESET_ID, "preset2_applied": PAPER_TEST_PRESET_2_ID,
                          "preset3_applied": PAPER_TEST_PRESET_3_ID, "preset4_applied": PAPER_TEST_PRESET_4_ID}
 # Profile lists that an automatic preset wrote (older versions). Migration 1 restores all four profiles only when the
 # saved list is still exactly one of these AND nobody edited the settings after the preset wrote them.
 PRESET_WRITTEN_PROFILE_LISTS = [["PUMP_FUN_EARLY_LAUNCH"], ["PUMP_FUN_EARLY_LAUNCH", "NEW_POOL"]]
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2

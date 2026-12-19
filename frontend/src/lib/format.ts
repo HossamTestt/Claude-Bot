@@ -55,9 +55,6 @@ export function short(mint: string, n = 4): string {
 }
 
 export function scoreColor(score: number | null | undefined): string {
-  if (score === null || score === undefined) return "text-slate-500";
-  if (score >= 90) return "text-fuchsia-300";
-  if (score >= 80) return "text-emerald-400";
-  if (score >= 70) return "text-amber-300";
-  return "text-slate-400";
+  if (score === null || score === undefined) return "text-faint";
+  return score >= 70 ? "text-bone" : "text-muted";
 }

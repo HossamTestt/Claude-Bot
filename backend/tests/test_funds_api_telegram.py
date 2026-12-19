@@ -151,5 +151,5 @@ async def test_deposit_alert_reaches_telegram(tg):
     svc.funds.rpc.txs = {"d1": {"meta": {"err": None, "innerInstructions": []}, "transaction": {"message": {"instructions": [
         {"program": "system", "parsed": {"type": "transfer", "info": {"source": DEST, "destination": svc.funds.address, "lamports": SOL}}}]}}}}
     assert await svc.funds.scan_deposits() == 1
-    alert = bot.queue.get_nowait()  # the Supervisor's notifier queued it for every allowed chat
+    alert, _kb = bot.queue.get_nowait()  # the Supervisor's notifier queued it for every allowed chat
     assert "إيداع جديد" in alert and "1.000000 SOL" in alert

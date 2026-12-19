@@ -139,6 +139,29 @@ halt and demo result, and offers: status, open positions, recent trades, demo st
 strategy switch, pause/resume scanning, recent decisions, close a position, kill switch (with
 confirmation) and resume. It cannot enable LIVE trading.
 
+## Sharper entries and exits (scalp v2)
+
+Added after the first 28 paper trades lost money. These are **paper experiments, not proven values**. They are off in the
+code; on the first start, a saved configuration in PAPER mode gets them switched on once (config migration 2, written to the
+log). All of them are in the dashboard (Settings, "Sharper entries & exits") and in Telegram (`/settings`).
+
+| Setting | Scalp v2 | What it does |
+|---|---|---|
+| `entry_confirm_enabled` | on | A signal does not buy. The bot waits for a dip that turns up, then checks everything again |
+| `entry_pullback_pct`, `entry_confirm_seconds` | 1.5, 120 | Size of the dip, and how long to wait before dropping the setup |
+| `max_quote_deviation_pct` | 5 | Refuse the buy when the real quote is this far from the displayed price, in either direction |
+| `risk_per_trade_pct` | 0.6 | Size the trade so that a stop-loss costs about this share of the balance |
+| `partial_tp_trigger_pct`, `partial_tp_sell_pct` | 10, 50 | Sell half at +10% and move the stop to the entry price |
+| `breakeven_trigger_pct` | 8 | Move the stop to the entry price after this gain |
+| `stall_exit_minutes`, `stall_min_gain_pct` | 6, 3 | Leave when the trade never gained 3% in 6 minutes |
+
+The migration also sets position checks to every 4 s, a paper execution delay of 800 ms and 5% failed paper swaps, but only
+where the old default (10 s, 0, 0) was still in place. To go back, set the values to 0 / off.
+
+**Signal lab.** After every entry signal, bought or not and also while trading is halted, the bot follows the price for 35
+minutes and replays the old rules and the current settings on it. Results: dashboard tab "Results", Telegram `/signals`, or
+`signal_lab` in `GET /api/v1/performance/analysis`. There is no verdict below 30 results.
+
 ## Enabling live trading safely
 
 Live trading needs **all four** of these:

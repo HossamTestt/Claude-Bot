@@ -1,0 +1,46 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { isAllowedPath } from "@/lib/proxyPaths";
+import { Settings, toPatch } from "./Settings";
+
+const base = { unit: "", step: 1, risk: "", min: null, max: null, choices: null };
+const sections = [{ id: "a", title: "Section A", settings: [
+  { ...base, key: "snipe_take_profit_pct", label: "Take-profit", kind: "float", unit: "%" },
+  { ...base, key: "filters.min_liquidity_usd", label: "Min liquidity", kind: "float" },
+  { ...base, key: "mood_gate_enabled", label: "Mood gate", kind: "bool" },
+  { ...base, key: "snipe_profiles", label: "Profiles", kind: "multi", choices: ["NEW_POOL", "DEX_SCALPING"] },
+] }];
+const trading = { snipe_take_profit_pct: 20, filters: { min_liquidity_usd: 100 }, mood_gate_enabled: true, snipe_profiles: ["NEW_POOL"] };
+let patches: unknown[] = [];
+
+beforeEach(() => {
+  patches = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "PATCH") patches.push(JSON.parse(String(init.body)).values);
+    return new Response(JSON.stringify(url.endsWith("schema") ? { sections } : { trading }), { status: 200 });
+  }));
+});
+
+describe("Settings", () => {
+  it("draws every setting from the schema and saves nested values", async () => {
+    render(<Settings d={null} onChanged={() => {}} />);
+    fireEvent.change(await screen.findByLabelText(/Take-profit/), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText(/Min liquidity/), { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes \(2\)/ }));
+    await waitFor(() => expect(patches).toEqual([{ snipe_take_profit_pct: 25, filters: { min_liquidity_usd: 500 } }]));
+  });
+
+  it("switches and profiles apply straight away", async () => {
+    render(<Settings d={null} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByLabelText("Mood gate"));
+    await waitFor(() => expect(patches).toEqual([{ mood_gate_enabled: false }]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "DEX scalping" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "DEX scalping" }));
+    await waitFor(() => expect(patches[1]).toEqual({ snipe_profiles: ["NEW_POOL", "DEX_SCALPING"] }));
+  });
+
+  it("helpers", () => {
+    expect(toPatch({ "filters.a": 1, "filters.b": 2, c: 3 })).toEqual({ filters: { a: 1, b: 2 }, c: 3 });
+    expect(isAllowedPath("config/schema")).toBe(true);
+  });
+});

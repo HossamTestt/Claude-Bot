@@ -24,7 +24,7 @@ class FakeTelegram:
     def handler(self, req: httpx.Request) -> httpx.Response:
         method = req.url.path.rsplit("/", 1)[1]
         body = json.loads(req.content or b"{}")
-        if method == "sendMessage":
+        if method in ("sendMessage", "editMessageText"):
             self.sent.append(body)
             return httpx.Response(200, json={"ok": True, "result": {"message_id": len(self.sent)}})
         if method == "getMe":
@@ -129,31 +129,129 @@ def cb(data: str, chat: int = OWNER, message_id: int = 7) -> dict:
     return {"update_id": 9, "callback_query": {"id": "q", "data": data, "from": {"id": chat}, "message": {"chat": {"id": chat}, "message_id": message_id}}}
 
 
+def buttons(m: dict) -> dict[str, str]:
+    return {b["callback_data"]: b["text"] for row in m["reply_markup"]["inline_keyboard"] for b in row}
+
+
 @pytest.mark.asyncio
-async def test_set_and_buttons_change_trading_settings_within_limits(tg, supervisor):
+async def test_set_shortcuts_respect_limits_and_confirm_risky_changes(tg, supervisor):
     bot, fake = tg
-    await bot.handle_update(msg(OWNER, "/set amount 20"))
+    before = supervisor.cfg.snipe_max_position_usd
+    await bot.handle_update(msg(OWNER, "/set amount 20"))  # bigger trades: needs a tap
+    assert supervisor.cfg.snipe_max_position_usd == before and "sv:snipe_max_position_usd:20" in buttons(fake.sent[-1])
+    await bot.handle_update(cb("sv:snipe_max_position_usd:20"))
     assert supervisor.cfg.snipe_max_position_usd == 20
-    await bot.handle_update(cb("adj:amount:+"))
-    assert supervisor.cfg.snipe_max_position_usd == 25
+    await bot.handle_update(msg(OWNER, "/set amount 12"))  # smaller trades: applied at once
+    assert supervisor.cfg.snipe_max_position_usd == 12
     await bot.handle_update(msg(OWNER, "/set top10 30"))
     assert supervisor.cfg.early_max_top10_pct == 30 and supervisor.cfg.snipe_max_top10_holder_pct == 30
+    await bot.handle_update(msg(OWNER, "/set top10 45"))
+    assert supervisor.cfg.snipe_max_top10_holder_pct == 30
+    await bot.handle_update(msg(OWNER, "/set top10 45 yes"))
+    assert supervisor.cfg.snipe_max_top10_holder_pct == 45
     await bot.handle_update(msg(OWNER, "/set holders 150"))
     assert supervisor.cfg.snipe_min_holders == 150 and isinstance(supervisor.cfg.snipe_min_holders, int)
     await bot.handle_update(msg(OWNER, "/set pct 80"))  # one coin must not be able to take 80% of the account
     assert supervisor.cfg.snipe_position_pct != 80 and "بين" in fake.sent[-1]["text"]
+    await bot.handle_update(cb("sv:snipe_position_pct:80"))  # a forged confirmation is limited too
+    assert supervisor.cfg.snipe_position_pct != 80
     await bot.handle_update(msg(OWNER, "/set nonsense 1"))
     assert "إعداد مش معروف" in fake.sent[-1]["text"]
-    await bot.handle_update(msg(OWNER, "/settings"))
-    assert "amount" in fake.sent[-1]["text"] and fake.sent[-1]["reply_markup"]["inline_keyboard"]
+    for attempt in (msg(OWNER, "/set mode live"), cb("sp:mode:LIVE"), cb("sv:mode:LIVE")):
+        await bot.handle_update(attempt)
     assert supervisor.cfg.mode.value == "PAPER"  # settings can never switch LIVE on
+
+
+@pytest.mark.asyncio
+async def test_every_dashboard_setting_is_reachable_by_tapping(tg):
+    from app.schemas import settings_catalog as cat
+
+    bot, fake = tg
+    await bot.handle_update(msg(OWNER, "/settings"))
+    todo, seen, keys = [d for d in buttons(fake.sent[-1]) if d.startswith("sc:")], set(), set()
+    while todo:
+        d = todo.pop()
+        if d in seen:
+            continue
+        seen.add(d)
+        await bot.handle_update(cb(d))
+        m = fake.sent[-1]
+        assert m["message_id"] == 7  # edited in place, no new message
+        for b in buttons(m):
+            assert len(b.encode()) <= 64
+            if b.startswith("sc:"):
+                todo.append(b)
+            elif b.startswith(("ss:", "sp:")):
+                keys.add(b.split(":")[1])
+    assert keys == set(cat.BY_KEY)
+    for k in keys:
+        _text, kb = bot.setting_screen(k)
+        assert all(len(data.encode()) <= 64 for row in kb for _, data in row)
+
+
+@pytest.mark.asyncio
+async def test_buttons_steps_switches_choices_and_typed_values(tg, supervisor):
+    bot, fake = tg
+    c = lambda: supervisor.cfg  # noqa: E731
+    await bot.handle_update(cb("ss:snipe_take_profit_pct"))
+    up = next(d for d, t in buttons(fake.sent[-1]).items() if t.startswith("➕ "))
+    tp = c().snipe_take_profit_pct
+    await bot.handle_update(cb(up))
+    assert c().snipe_take_profit_pct == tp + 5
+    # risky switch: asks first
+    await bot.handle_update(cb("sp:mood_gate_enabled:off"))
+    assert c().mood_gate_enabled and "sv:mood_gate_enabled:off" in buttons(fake.sent[-1])
+    await bot.handle_update(cb("sv:mood_gate_enabled:off"))
+    assert not c().mood_gate_enabled
+    # profiles and mode
+    had = "DEX_SCALPING" in [str(p) for p in c().snipe_profiles]
+    await bot.handle_update(cb("sm:snipe_profiles:DEX_SCALPING"))
+    assert ("DEX_SCALPING" in [str(p) for p in c().snipe_profiles]) != had
+    await bot.handle_update(cb("sp:mode:APPROVAL"))
+    assert c().mode.value == "APPROVAL"
+    # typed value: a bad one is refused and the bot keeps waiting, then nested settings work
+    await bot.handle_update(cb("si:filters.max_token_age_hours"))
+    await bot.handle_update(msg(OWNER, "abc"))
+    assert "رقم" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, "48"))
+    assert c().filters.max_token_age_hours == 48 and c().filters.min_liquidity_usd > 0
+    # a cross-field rule of the config is reported, not crashed on
+    await bot.handle_update(msg(OWNER, "/set snipe_min_m5_change_pct 400"))
+    assert "اترفضت" in fake.sent[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_preset_needs_a_preview_and_returns_to_paper(tg, supervisor):
+    bot, fake = tg
+    await bot.handle_update(cb("sp:mode:APPROVAL"))
+    await bot.handle_update(cb("sr:1"))
+    assert supervisor.cfg.mode.value == "APPROVAL" and "sr:1:y" in buttons(fake.sent[-1])
+    await bot.handle_update(cb("sr:1:y"))
+    assert supervisor.cfg.mode.value == "PAPER" and supervisor.cfg.snipe_min_holders == 100
+
+
+@pytest.mark.asyncio
+async def test_approve_a_trade_from_telegram(tg, supervisor, market):
+    bot, fake = tg
+    await supervisor.svc.config.update_trading({"strategy": "SNIPE", "mode": "APPROVAL"}, "test")
+    market.add(risky(GOOD, "RISKY"))
+    await supervisor.scan_cycle()
+    _text, kb = next(x for x in iter(bot.queue.get_nowait, None) if x[1])
+    yes = kb[0][0][1]
+    await bot.handle_update(cb(yes, chat=STRANGER))
+    await bot.handle_update(msg(OWNER, "/proposals"))
+    assert yes in buttons(fake.sent[-1])
+    await bot.handle_update(cb(yes))
+    assert "اتنفذت" in fake.sent[-1]["text"]
+    await bot.handle_update(cb(yes))  # a second tap cannot buy twice
+    assert "EXECUTED" in fake.sent[-1]["text"]
 
 
 @pytest.mark.asyncio
 async def test_stranger_cannot_change_settings(tg, supervisor):
     bot, _ = tg
     before = supervisor.cfg.snipe_max_position_usd
-    await bot.handle_update(cb("adj:amount:+", chat=STRANGER))
+    await bot.handle_update(cb("sv:snipe_max_position_usd:400", chat=STRANGER))
     await bot.handle_update(msg(STRANGER, "/set amount 400"))
     assert supervisor.cfg.snipe_max_position_usd == before
 

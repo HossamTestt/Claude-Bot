@@ -66,7 +66,7 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
     db = db or Database(settings.database_url)
     health = HealthRegistry()
     dex_http = HttpClient("dexscreener", settings.dexscreener_base_url, health.get("dexscreener"), rate_per_sec=4, transport=transport)
-    gecko_http = HttpClient("geckoterminal", settings.geckoterminal_base_url, health.get("geckoterminal"), rate_per_sec=2, transport=transport)
+    gecko_http = HttpClient("geckoterminal", settings.geckoterminal_base_url, health.get("geckoterminal"), rate_per_sec=0.4, max_retries=1, transport=transport)
     rug_http = HttpClient("rugcheck", settings.rugcheck_base_url, health.get("rugcheck"), rate_per_sec=2, transport=transport)
     jup_headers = {"x-api-key": settings.jupiter_api_key.get_secret_value()} if settings.jupiter_api_key.get_secret_value() else None
     jup_http = HttpClient("jupiter", settings.jupiter_base_url, health.get("jupiter"), rate_per_sec=1.5, headers=jup_headers, transport=transport)
