@@ -275,6 +275,23 @@ def test_curve_market_cap_matches_price_times_supply():
     assert not any("market cap" in i for i in curve_issues(obs, TradingConfig(early_min_market_cap_usd=1000), 10.0)[0])
 
 
+def test_curve_market_cap_ceiling_rejects_launches_that_already_ran():
+    from app.engine.launch import curve_issues
+
+    curve = BondingCurve("a", virtual_token_reserves=900_000_000_000_000, virtual_sol_reserves=60_000_000_000,
+                         real_token_reserves=INITIAL_REAL_TOKEN_RESERVES - 100_000_000_000_000, real_sol_reserves=30_000_000_000,
+                         token_total_supply=1_000_000_000_000_000, complete=False)
+    obs = LaunchObservation(mint="m", curve=curve, flow=None, holders=None, creator=None, age_minutes=6, momentum_pct=5,
+                            observed_seconds=61, sol_price_usd=150.0, errors=[])
+    mcap = obs.price_usd * curve.token_total_supply / 10**6
+    over = curve_issues(obs, TradingConfig(early_max_market_cap_usd=mcap - 1), 10.0)[0]
+    assert any(i == f"market cap ${mcap:,.0f} > ${mcap - 1:,.0f}: the early move is over" for i in over)
+    assert not any("market cap" in i for i in curve_issues(obs, TradingConfig(early_max_market_cap_usd=mcap + 1), 10.0)[0])
+    assert not any("market cap" in i for i in curve_issues(obs, TradingConfig(early_max_market_cap_usd=0), 10.0)[0])  # 0 = off
+    # a coin you picked is exempt, like the floor
+    assert not any("market cap" in i for i in curve_issues(obs, TradingConfig(early_max_market_cap_usd=1), 10.0, pinned=True)[0])
+
+
 # ---------------------------------------------------------------- coins you pick ("scalp this coin") that are still on the curve
 async def _pinned_run(supervisor, market, sol_after: float):
     await snipe(supervisor, early_min_age_minutes=5, early_min_market_cap_usd=100_000_000)  # would reject any unpicked launch

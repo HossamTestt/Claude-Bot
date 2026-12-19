@@ -147,13 +147,15 @@ def curve_issues(obs: LaunchObservation, cfg: TradingConfig, size_usd: float, pi
     prog = c.progress_pct
     if not cfg.early_min_progress_pct <= prog <= cfg.early_max_progress_pct:
         issues.append(f"curve progress {prog:.1f}% outside {cfg.early_min_progress_pct:g}-{cfg.early_max_progress_pct:g}%")
-    if cfg.early_min_market_cap_usd > 0 and not pinned:
+    if (cfg.early_min_market_cap_usd > 0 or cfg.early_max_market_cap_usd > 0) and not pinned:
         px = obs.price_usd
         mcap = px * c.token_total_supply / 10**TOKEN_DECIMALS if px else None
         if mcap is None:
             issues.append("market cap unknown (no curve price)")
-        elif mcap < cfg.early_min_market_cap_usd:
+        elif cfg.early_min_market_cap_usd > 0 and mcap < cfg.early_min_market_cap_usd:
             issues.append(f"market cap ${mcap:,.0f} < ${cfg.early_min_market_cap_usd:,.0f}")
+        elif cfg.early_max_market_cap_usd > 0 and mcap > cfg.early_max_market_cap_usd:
+            issues.append(f"market cap ${mcap:,.0f} > ${cfg.early_max_market_cap_usd:,.0f}: the early move is over")
     if c.real_sol < cfg.early_min_real_sol:
         issues.append(f"real SOL in curve {c.real_sol:.2f} < {cfg.early_min_real_sol:g} (too little to sell into)")
     # --- executable sell: buy our size and sell it straight back on the current reserves ---

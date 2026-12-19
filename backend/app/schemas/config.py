@@ -170,6 +170,7 @@ class TradingConfig(BaseModel):
     early_max_age_minutes: float = Field(15, gt=0, le=240)
     early_min_age_minutes: float = Field(0.0, ge=0, le=240)  # 0 = off; launches younger than this are not even evaluated yet
     early_min_market_cap_usd: float = Field(0.0, ge=0)  # 0 = off; curve price x total supply, in USD (a bonding-curve token's market cap)
+    early_max_market_cap_usd: float = Field(0.0, ge=0)  # 0 = off; same market cap; above it the early move is over
     early_max_new_per_scan: int = Field(3, ge=1, le=50)  # launches sampled per scan (RPC budget)
     early_tx_sample: int = Field(30, ge=5, le=200)  # recent curve transactions parsed per evaluation
     early_min_progress_pct: float = Field(3.0, ge=0, le=100)  # bonding-curve progress window

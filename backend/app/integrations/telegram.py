@@ -75,6 +75,8 @@ SETTINGS: dict[str, tuple[tuple[str, ...], str, float, float, float, bool, str]]
     "sl": (("snipe_stop_loss_pct",), "وقف الخسارة", 2, 2, 50, False, "%"),
     "hold": (("snipe_max_hold_minutes",), "أقصى مدة احتفاظ", 5, 5, 240, False, " د"),
     "mcap": (("early_min_market_cap_usd",), "أقل ماركت كاب (curve)", 1000, 0, 1_000_000, False, "$"),
+    "mcapmax": (("early_max_market_cap_usd",), "أقصى ماركت كاب (curve، 0 = مقفول)", 5000, 0, 5_000_000, False, "$"),
+    "maxage": (("early_max_age_minutes",), "أقصى عمر للعملة (curve)", 1, 1, 240, False, " min"),
     "age": (("early_min_age_minutes",), "أقل عمر للعملة (curve)", 1, 0, 60, False, " د"),
     "buyers": (("early_min_unique_buyers",), "أقل مشترين مختلفين (curve)", 2, 0, 200, True, ""),
     "holders": (("snipe_min_holders",), "أقل holders (DEX)", 10, 0, 2000, True, ""),
