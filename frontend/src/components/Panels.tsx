@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { age, ago, pct, price, scoreColor, short, signedUsd, time, usd } from "@/lib/format";
 import type { AnalystRow, Dashboard, FilterRow, FlowRow, Integration, LogRow, PositionRow, Proposal, PumpFeedRow } from "@/lib/types";
-import type { SelectedToken } from "./TokenDetailModal";
+import { CoinLink, type SelectedToken } from "./TokenDetailModal";
 import { EquityCurve } from "./EquityCurve";
 import { Badge, Empty, Meter, Panel, Stat } from "./ui";
 
@@ -213,7 +213,7 @@ export function ScoutPanel({ d, onSelect }: { d: Dashboard | null; onSelect?: (s
 }
 
 // ------------------------------------------------------------------ filter
-export function FilterPanel({ f }: { f: Dashboard["filter"] | undefined }) {
+export function FilterPanel({ f, onOpen }: { f: Dashboard["filter"] | undefined; onOpen?: (mint: string, symbol: string | null) => void }) {
   const [open, setOpen] = useState<number | null>(null);
   return (
     <Panel title="Safety checks" note="Can the coin be sold, is it real" right={f && (
@@ -227,11 +227,13 @@ export function FilterPanel({ f }: { f: Dashboard["filter"] | undefined }) {
         <ul className="scroll-thin max-h-[380px] divide-y divide-line/60 overflow-auto">
           {f.recent.map((r: FilterRow) => (
             <li key={r.id} className="px-4 py-2.5">
-              <button className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+              <div className="flex w-full items-center gap-2">
                 <Badge kind={r.verdict}>{r.verdict}</Badge>
-                <span className="text-[13px] font-semibold text-bone">{r.symbol ?? short(r.mint)}</span>
-                <span className="truncate text-[12px] text-faint">{r.reasons[0] ?? "no rejection rule fired on available data"}</span>
-              </button>
+                <CoinLink mint={r.mint} symbol={r.symbol ?? short(r.mint)} onOpen={onOpen} className="shrink-0 text-[13px] font-semibold text-bone" />
+                <button className="min-w-0 flex-1 truncate text-left text-[12px] text-faint hover:text-muted" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                  {r.reasons[0] ?? "no rejection rule fired on available data"}
+                </button>
+              </div>
               {open === r.id && (
                 <div className="mt-1.5 space-y-1 pl-1 text-[12px]">
                   {r.reasons.map((x, i) => <div key={i} className="text-down/90">• {x}</div>)}
@@ -256,7 +258,7 @@ const FACTOR_LABEL: Record<string, string> = {
   token_age: "Token age", smart_wallets: "Smart wallets",
 };
 
-export function AnalystPanel({ rows, snipe = false }: { rows: AnalystRow[] | undefined; snipe?: boolean }) {
+export function AnalystPanel({ rows, snipe = false, onOpen }: { rows: AnalystRow[] | undefined; snipe?: boolean; onOpen?: (mint: string, symbol: string | null) => void }) {
   const [sel, setSel] = useState(0);
   const a = rows?.[Math.min(sel, (rows?.length ?? 1) - 1)];
   return (
@@ -269,7 +271,7 @@ export function AnalystPanel({ rows, snipe = false }: { rows: AnalystRow[] | und
         <div className="space-y-2">
           <div className="flex items-end justify-between">
             <div>
-              <div className="text-sm font-bold text-bone">{a.symbol}</div>
+              <CoinLink mint={a.mint} symbol={a.symbol} onOpen={onOpen} className="text-sm font-bold text-bone" />
               <div className="text-[12px] text-faint">{short(a.mint)} · {ago(a.at)}</div>
             </div>
             <div className="text-right">

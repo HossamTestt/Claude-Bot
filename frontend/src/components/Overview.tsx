@@ -4,7 +4,10 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { ago, pct, price, signedUsd, usd } from "@/lib/format";
 import type { Dashboard, MarketMood, PositionRow, ReviewRow } from "@/lib/types";
+import { CoinLink } from "./TokenDetailModal";
 import { Empty, Panel } from "./ui";
+
+type OpenCoin = (mint: string, symbol: string | null) => void;
 
 export const PROFILE_LABEL: Record<string, string> = {
   PUMP_FUN_EARLY_LAUNCH: "Pump.fun launch",
@@ -106,7 +109,7 @@ export function MoodStrip({ m }: { m: MarketMood | undefined }) {
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // ------------------------------------------------------------------ open positions as stop → target rails
-export function PositionsPanel({ rows, onChanged }: { rows: PositionRow[] | undefined; onChanged: () => void }) {
+export function PositionsPanel({ rows, onChanged, onOpen }: { rows: PositionRow[] | undefined; onChanged: () => void; onOpen?: OpenCoin }) {
   const [busy, setBusy] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
   async function close(id: number) {
@@ -127,14 +130,14 @@ export function PositionsPanel({ rows, onChanged }: { rows: PositionRow[] | unde
       {err && <div className="mb-3 text-[13px] text-down" role="alert">{err}</div>}
       {!rows ? <Empty>Loading…</Empty> : rows.length === 0 ? <Empty>No open positions. The bot opens one when a coin passes every check.</Empty> : (
         <ul className="divide-y divide-line">
-          {rows.map((p) => <PositionRail key={p.id} p={p} busy={busy === p.id} onClose={() => close(p.id)} />)}
+          {rows.map((p) => <PositionRail key={p.id} p={p} busy={busy === p.id} onClose={() => close(p.id)} onOpen={onOpen} />)}
         </ul>
       )}
     </Panel>
   );
 }
 
-function PositionRail({ p, busy, onClose }: { p: PositionRow; busy: boolean; onClose: () => void }) {
+function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: boolean; onClose: () => void; onOpen?: OpenCoin }) {
   const stop = p.trailing_active && p.trailing_stop_price_usd ? p.trailing_stop_price_usd : p.stop_loss_price_usd;
   const target = p.take_profit_price_usd ?? p.entry_price_usd * 1.2;
   const lo = Math.min(stop, p.stop_loss_price_usd, p.last_price_usd ?? stop);
@@ -144,7 +147,7 @@ function PositionRail({ p, busy, onClose }: { p: PositionRow; busy: boolean; onC
   return (
     <li className="py-4 first:pt-1 last:pb-0">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="text-[15px] font-semibold text-bone">{p.symbol ?? "?"}</span>
+        <CoinLink mint={p.mint} symbol={p.symbol ?? "?"} onOpen={onOpen} className="text-[15px] font-semibold text-bone" />
         {(p.profile || p.strategy) && <span className="text-[13px] text-ai">{PROFILE_LABEL[p.profile ?? p.strategy ?? ""] ?? p.profile}</span>}
         <span className="text-[13px] text-faint">{usd(p.cost_usd)} opened {ago(p.opened_at)}</span>
         {p.trailing_active && <span className="text-[13px] text-cyanx">trailing stop on</span>}
@@ -228,7 +231,7 @@ const PIN_STATE: Record<string, { label: string; cls: string }> = {
   blocked: { label: "Setup found, entry blocked", cls: "text-caution" },
 };
 
-export function PinnedPanel({ d, onChanged }: { d: Dashboard | null; onChanged: () => void }) {
+export function PinnedPanel({ d, onChanged, onOpen }: { d: Dashboard | null; onChanged: () => void; onOpen?: OpenCoin }) {
   const [mint, setMint] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -288,7 +291,7 @@ export function PinnedPanel({ d, onChanged }: { d: Dashboard | null; onChanged: 
             return (
               <li key={r.mint} className="py-3 first:pt-0 last:pb-0">
                 <div className="flex items-baseline gap-3 text-[13px]">
-                  <span className="font-medium text-bone">{r.symbol ?? `${r.mint.slice(0, 6)}…`}</span>
+                  <CoinLink mint={r.mint} symbol={r.symbol} onOpen={onOpen} className="font-medium text-bone" />
                   <span className={st.cls}>{st.label}</span>
                   <span className="ml-auto text-[12px] text-faint">until {new Date(r.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   <button onClick={() => remove(r.mint)} disabled={busy} className="text-[12px] text-muted hover:text-down disabled:opacity-40">Remove</button>

@@ -40,7 +40,7 @@ describe("FilterPanel", () => {
       { id: 1, symbol: "RUG", mint: "m", verdict: "REJECT", reasons: ["Mint authority is active"], risk_indicators: ["[warn] x"], facts: { liquidity_usd: 5 }, unavailable: ["lp_lock_status"], at: null },
     ] }} />);
     expect(screen.getByText("2 rej")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /RUG/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Mint authority is active/ }));  // the reason expands; the name opens the coin
     expect(screen.getByText(/Unavailable: lp_lock_status/)).toBeInTheDocument();
     expect(screen.getByText(/not a safety guarantee/)).toBeInTheDocument();
   });
@@ -207,5 +207,29 @@ describe("Discovery and analysis panels", () => {
     expect(await screen.findByText("NEW_POOL")).toBeInTheDocument();
     expect(screen.getAllByText("too few trades to judge").length).toBe(2);
     expect(screen.getByText(/9 rejected, 1 passed/)).toBeInTheDocument();
+  });
+});
+
+describe("Coin names open the coin details", () => {
+  it("opens the detail view from a safety-check row and from the score panel, and still expands the reasons", async () => {
+    const d = dashboard();
+    const row = { id: 7, symbol: "2027", mint: "FfyvMint", verdict: "PASS" as const, reasons: [], risk_indicators: [], facts: {}, unavailable: [], at: null };
+    const opened: [string, string | null][] = [];
+    render(<FilterPanel f={{ counts: { PASS: 1 }, recent: [row] }} onOpen={(m, s) => opened.push([m, s])} />);
+    fireEvent.click(screen.getByRole("button", { name: "2027" }));
+    expect(opened[0]).toEqual(["FfyvMint", "2027"]);
+    expect(screen.queryByText(/not a safety guarantee/)).toBeNull();  // opening the coin does not toggle the row
+    const scored = { id: 3, symbol: "CHEPE", mint: "ChepeMint", score: 47.8, tier: "REJECT", confidence: 1, factors: {}, explanation: "", warnings: [], ai_review: null, at: null };
+    render(<AnalystPanel rows={[...d.analyst, scored]} onOpen={(m, s) => opened.push([m, s])} />);
+    fireEvent.click(screen.getByRole("button", { name: "CHEPE" }));
+    expect(opened[1]).toEqual(["ChepeMint", "CHEPE"]);
+  });
+
+  it("builds a detail selection for a coin that is not in the live feed", async () => {
+    const { coinSelection } = await import("./TokenDetailModal");
+    const sel = coinSelection(dashboard(), "UnknownMint111", "2027");
+    expect(sel.kind).toBe("flow");
+    expect(sel.row.mint).toBe("UnknownMint111");
+    expect(sel.row.symbol).toBe("2027");
   });
 });

@@ -4,11 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { pct, price, short, signedUsd, time, usd } from "@/lib/format";
 import type { TradeRow } from "@/lib/types";
+import { CoinLink } from "./TokenDetailModal";
 import { Badge, Empty, Panel } from "./ui";
 
 const PAGE = 25;
 
-export function TradeHistory({ refreshKey }: { refreshKey: number }) {
+export function TradeHistory({ refreshKey, onOpen }: { refreshKey: number; onOpen?: (mint: string, symbol: string | null) => void }) {
   const [search, setSearch] = useState("");
   const [side, setSide] = useState("");
   const [mode, setMode] = useState("");
@@ -58,7 +59,7 @@ export function TradeHistory({ refreshKey }: { refreshKey: number }) {
               {data.items.map((t) => (
                 <tr key={t.id} className="border-t border-line/60 align-top">
                   <td className="px-4 py-2.5 text-muted">{time(t.at)}<div className="text-[12px] text-faint">{t.at?.slice(0, 10)}</div></td>
-                  <td className="px-3 font-semibold text-bone">{t.symbol}<div className="text-[12px] font-normal text-faint">{short(t.mint)}</div></td>
+                  <td className="px-3 font-semibold text-bone"><CoinLink mint={t.mint} symbol={t.symbol} onOpen={onOpen} /><div className="text-[12px] font-normal text-faint">{short(t.mint)}</div></td>
                   <td className={`px-2 font-bold ${t.side === "BUY" ? "text-up" : "text-down"}`}>{t.side}</td>
                   <td className="px-3"><Badge kind={t.mode}>{t.mode}</Badge></td>
                   <td className="px-3"><Badge kind={t.status}>{t.status}</Badge>{t.attempts > 1 && <div className="text-[13px] text-faint">{t.attempts} attempts</div>}</td>

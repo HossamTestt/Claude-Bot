@@ -87,6 +87,31 @@ export type SelectedToken =
   | { kind: "flow"; row: FlowRow }
   | { kind: "pump"; row: PumpFeedRow };
 
+/** Opens the detail view for any coin known only by its mint (safety checks, scores, positions, picked coins). */
+export function coinSelection(d: Dashboard | null, mint: string, symbol: string | null): SelectedToken {
+  const flow = d?.market_flow.find((m) => m.mint === mint);
+  if (flow) return { kind: "flow", row: flow };
+  const pump = d?.pump_feed?.find((p) => p.mint === mint);
+  if (pump) return { kind: "pump", row: pump };
+  return {
+    kind: "flow",
+    row: { opportunity_id: 0, mint, symbol, state: "", score: null, tier: null, discovered_at: null, source: null, age_minutes: null,
+      price_usd: null, liquidity_usd: null, market_cap_usd: null, volume_h1: null, volume_h24: null, price_change_h1: null },
+  };
+}
+
+/** A coin name that opens its details. */
+export function CoinLink({ mint, symbol, onOpen, className = "" }: { mint: string; symbol: string | null; onOpen?: (mint: string, symbol: string | null) => void; className?: string }) {
+  const label = symbol ?? `${mint.slice(0, 6)}…`;
+  if (!onOpen) return <span className={className}>{label}</span>;
+  return (
+    <button type="button" onClick={(e) => { e.stopPropagation(); onOpen(mint, symbol); }} title="Open coin details"
+      className={`${className} cursor-pointer underline decoration-dotted decoration-1 underline-offset-4 hover:text-neon focus-visible:text-neon`}>
+      {label}
+    </button>
+  );
+}
+
 export function TokenDetailModal({
   selection,
   dashboard,
