@@ -35,7 +35,7 @@ from app.db.models import (
     Transaction,
 )
 from app.engine import entry_timing, lifecycle
-from app.engine.brokers import Fill, LiveBroker
+from app.engine.brokers import Fill, LiveBroker, swap_cost_lamports
 from app.engine.launch import LaunchTracker, TrackedLaunch, curve_issues, evaluate_launch, is_terminal
 from app.engine.lifecycle import State
 from app.engine.mood import MarketMood, Mood
@@ -1442,7 +1442,7 @@ class Supervisor(BaseAgent):
                 return
             if p.mode == "PAPER":
                 out = int(out * (1 - cfg.paper_extra_slippage_bps / 10_000))
-            usd = (out - cfg.network_fee_lamports) / LAMPORTS_PER_SOL * sol
+            usd = (out - swap_cost_lamports(cfg, "SELL")) / LAMPORTS_PER_SOL * sol
             if tokens > 0 and usd > 0:
                 exec_px[p.id] = usd / tokens
 
@@ -1793,7 +1793,7 @@ class Supervisor(BaseAgent):
 
     async def _init_live_broker(self) -> None:
         signer = WalletSigner.from_file(self.svc.settings.wallet_keypair_path)
-        self.live_broker = LiveBroker(self.svc.jupiter, self.svc.rpc, signer)
+        self.live_broker = LiveBroker(self.svc.jupiter, self.svc.rpc, signer, self.svc.jito)
         self.svc.health.get("trading_wallet").ok(0)
 
     async def _live_preflight(self) -> dict[str, Any]:

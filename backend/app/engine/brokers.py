@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import random
+import struct
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -16,8 +18,9 @@ from typing import Any, Protocol
 from solders.transaction import VersionedTransaction
 
 from app.engine.wallet import WalletSigner
+from app.integrations.jito import MIN_TIP_LAMPORTS, TIP_ACCOUNTS, JitoClient
 from app.integrations.jupiter import LAMPORTS_PER_SOL, SOL_MINT, JupiterClient
-from app.integrations.solana_rpc import SolanaRpc
+from app.integrations.solana_rpc import RpcRejected, SolanaRpc
 from app.schemas.config import TradingConfig
 
 log = logging.getLogger(__name__)
@@ -36,6 +39,60 @@ ALLOWED_TOP_LEVEL_PROGRAMS = {
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",  # Token-2022
     "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",  # Associated Token Account (create the output account)
 }
+
+
+COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111"
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+BASE_FEE_LAMPORTS = 5_000
+DEFAULT_PRIORITY_LAMPORTS = 200_000  # the cap network_fee_lamports was estimated for
+RESEND_EVERY_POLLS = 2
+
+
+@dataclass(frozen=True)
+class Fees:
+    """What one transaction may pay on top of the swap: a priority fee up to `priority_lamports`, or a Jito tip."""
+    priority_lamports: int = DEFAULT_PRIORITY_LAMPORTS
+    level: str = "high"
+    tip_lamports: int = 0
+
+    @property
+    def most(self) -> int:
+        return self.tip_lamports or self.priority_lamports
+
+
+def fees_for(cfg: TradingConfig, side: str) -> Fees:
+    """The tip is for buys: it hides them from sandwich bots. A sell goes the ordinary way with a priority fee, because
+    through Jito alone it only lands when a Jito validator is next, and a stop-loss cannot wait for that."""
+    tip = round(cfg.jito_tip_sol * LAMPORTS_PER_SOL) if side == "BUY" else 0
+    return Fees(0 if tip else round(cfg.max_priority_fee_sol * LAMPORTS_PER_SOL), cfg.priority_level.value, max(tip, MIN_TIP_LAMPORTS) if tip else 0)
+
+
+def swap_cost_lamports(cfg: TradingConfig, side: str) -> int:
+    """Estimated cost of a swap, for paper trades and exit prices: network_fee_lamports, plus the tip, plus half of what the
+    priority fee cap was raised by (the real fee is usually well below the cap)."""
+    f = fees_for(cfg, side)
+    return cfg.network_fee_lamports + (f.tip_lamports or max(0, f.priority_lamports - DEFAULT_PRIORITY_LAMPORTS) // 2)
+
+
+def validate_fees(tx: VersionedTransaction, fees: Fees) -> None:
+    """Read the fees from the transaction itself, not from what the API says about it (raises when they are not ours)."""
+    keys = [str(k) for k in tx.message.account_keys]
+    units, price, tip = 1_400_000, 0, 0
+    for ix in tx.message.instructions:
+        program, data = keys[ix.program_id_index], bytes(ix.data)
+        if program == COMPUTE_BUDGET and data[:1] == b"\x02" and len(data) >= 5:
+            units = struct.unpack("<I", data[1:5])[0]
+        elif program == COMPUTE_BUDGET and data[:1] == b"\x03" and len(data) >= 9:
+            price = struct.unpack("<Q", data[1:9])[0]
+        elif program == SYSTEM_PROGRAM and data[:4] == b"\x02\0\0\0" and len(data) >= 12:
+            dest = ix.accounts[1]
+            if dest < len(keys) and keys[dest] in TIP_ACCOUNTS:
+                tip += struct.unpack("<Q", data[4:12])[0]
+    priority = units * price // 1_000_000
+    if priority > fees.priority_lamports:
+        raise RuntimeError(f"SAFETY: priority fee {priority} lamports is above the maximum of {fees.priority_lamports}")
+    if tip != fees.tip_lamports:
+        raise RuntimeError(f"SAFETY: Jito tip is {tip} lamports, expected {fees.tip_lamports}")
 
 
 def validate_swap_message(tx: VersionedTransaction, wallet: str) -> None:
@@ -148,7 +205,7 @@ class PaperBroker:
         if impact is not None and impact > cfg.max_price_impact_pct:
             return Fill(ok=False, side="BUY", in_amount_raw=lamports, quoted_out_raw=out_raw, quote=q, price_impact_pct=impact,
                         error=f"price impact {impact:.2f}% exceeds max {cfg.max_price_impact_pct:.2f}%")
-        fee_usd = cfg.network_fee_lamports / LAMPORTS_PER_SOL * sol_price
+        fee_usd = swap_cost_lamports(cfg, "BUY") / LAMPORTS_PER_SOL * sol_price
         return Fill(
             ok=True, side="BUY", in_amount_raw=lamports, quoted_out_raw=out_raw, filled_out_raw=filled,
             notional_usd=size_usd, fill_price_usd=size_usd / tokens, fee_usd=fee_usd,
@@ -169,7 +226,7 @@ class PaperBroker:
         filled = int(out_raw * (1 - cfg.paper_extra_slippage_bps / 10_000))
         gross_usd = filled / LAMPORTS_PER_SOL * sol_price
         tokens = qty_raw / 10**decimals
-        fee_usd = cfg.network_fee_lamports / LAMPORTS_PER_SOL * sol_price
+        fee_usd = swap_cost_lamports(cfg, "SELL") / LAMPORTS_PER_SOL * sol_price
         return Fill(
             ok=True, side="SELL", in_amount_raw=qty_raw, quoted_out_raw=out_raw, filled_out_raw=filled,
             notional_usd=gross_usd, fill_price_usd=gross_usd / tokens if tokens else None, fee_usd=fee_usd,
@@ -190,12 +247,12 @@ class LiveBroker:
     """Signs only Jupiter swaps between SOL and the target mint for our own wallet."""
     mode = "LIVE"
 
-    def __init__(self, jupiter: JupiterClient, rpc: SolanaRpc, signer: WalletSigner, *, max_priority_lamports: int = 200_000,
+    def __init__(self, jupiter: JupiterClient, rpc: SolanaRpc, signer: WalletSigner, jito: JitoClient | None = None, *,
                  confirm_timeout_s: float = 90.0, poll_s: float = 2.0) -> None:
         self.jupiter = jupiter
         self.rpc = rpc
         self.signer = signer
-        self.max_priority_lamports = max_priority_lamports
+        self.jito = jito
         self.confirm_timeout_s = confirm_timeout_s
         self.poll_s = poll_s
 
@@ -206,20 +263,23 @@ class LiveBroker:
     async def sol_balance(self) -> int:
         return await self.rpc.get_balance_lamports(self.wallet)
 
-    async def _prepare(self, q: dict[str, Any], max_sol_loss_lamports: int) -> tuple[VersionedTransaction, int, int]:
+    async def _prepare(self, q: dict[str, Any], max_sol_loss_lamports: int, fees: Fees = Fees()) -> tuple[VersionedTransaction, int, int]:
         """Build, verify and simulate the swap. Returns (signed_tx, lastValidBlockHeight, prio_fee)."""
-        swap = await self.jupiter.build_swap(q, self.wallet, self.max_priority_lamports)
+        swap = await self.jupiter.build_swap(q, self.wallet, fees.priority_lamports, fees.level, fees.tip_lamports)
         if not swap or "swapTransaction" not in swap:
             raise RuntimeError(f"swap build failed: {str(swap)[:200]}")
         if swap.get("simulationError"):
             raise RuntimeError(f"Jupiter simulation error: {swap['simulationError']}")
         tx = VersionedTransaction.from_bytes(base64.b64decode(swap["swapTransaction"]))
         validate_swap_message(tx, self.wallet)  # fee payer, single signer, allowlisted top-level programs
+        validate_fees(tx, fees)
         if q.get("inputMint") not in (SOL_MINT,) and q.get("outputMint") not in (SOL_MINT,):
             raise RuntimeError("SAFETY: only SOL<->token swaps are permitted")
         # independent simulation with our RPC: verify success + bounded SOL loss
         pre = await self.sol_balance()
         sim = await self.rpc.simulate(swap["swapTransaction"], self.wallet)
+        if await self.sol_balance() != pre:  # e.g. a sell landed in between: the loss below would be measured wrongly
+            raise RuntimeError("the wallet balance changed during the simulation")
         if sim.get("err"):
             raise RuntimeError(f"simulation failed: {sim.get('err')}")
         accs = sim.get("accounts") or []
@@ -232,20 +292,22 @@ class LiveBroker:
         signed = self.signer.sign(tx)
         return signed, int(swap.get("lastValidBlockHeight") or 0), int(swap.get("prioritizationFeeLamports") or 0)
 
-    async def _send_and_confirm(self, signed: VersionedTransaction, lvbh: int) -> tuple[str, str, str | None]:
-        """Returns (signature, status CONFIRMED|FAILED|EXPIRED|SUBMITTED, error)."""
+    async def _send_and_confirm(self, signed: VersionedTransaction, lvbh: int, tip: bool = False) -> tuple[str, str, str | None]:
+        """Returns (signature, status CONFIRMED|FAILED|EXPIRED|SUBMITTED, error). FAILED and EXPIRED mean it certainly did not
+        go through, so the caller may try again. The same signed transaction is sent again while waiting: it can run once only."""
+        send = self.jito.send if tip else self.rpc.send
         sig = str(signed.signatures[0])
         raw = base64.b64encode(bytes(signed)).decode()
         try:
-            await self.rpc.send(raw)
-        except Exception as e:
-            # Preflight rejection: the tx did not land. Still check status in case of a network
-            # error after acceptance.
-            st = await _safe_status(self.rpc, sig)
-            if not st:
+            await send(raw)
+        except RpcRejected as e:
+            if not await _safe_status(self.rpc, sig):
                 return sig, "FAILED", f"send failed: {e}"
+        except Exception as e:  # noqa: BLE001 - e.g. a timeout: it may have been accepted, so only the chain can tell
+            log.warning("sending %s…: %s", sig[:12], e)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.confirm_timeout_s
+        polls = 0
         while loop.time() < deadline:
             st = await _safe_status(self.rpc, sig)
             if st:
@@ -256,14 +318,21 @@ class LiveBroker:
             else:
                 try:
                     if lvbh and await self.rpc.get_block_height() > lvbh:
-                        return sig, "EXPIRED", "blockhash expired before confirmation"
+                        if not await self.rpc.signature_status(sig):  # asked again: it could have landed between the two answers
+                            return sig, "EXPIRED", "blockhash expired before confirmation"
+                        continue
                 except Exception:
                     pass
+                polls += 1
+                if polls % RESEND_EVERY_POLLS == 0:
+                    with contextlib.suppress(Exception):
+                        await send(raw)
             await asyncio.sleep(self.poll_s)
         return sig, "SUBMITTED", "confirmation timeout — will reconcile"
 
     async def _fill_from_chain(self, sig: str, mint: str) -> tuple[int, int, int]:
-        """(token_delta_raw, sol_delta_lamports, fee_lamports) for our wallet."""
+        """(token_delta_raw, sol_delta_lamports, cost_lamports) for our wallet. The cost is the network fee, the Jito tip and the
+        rent of a token account opened for the coin: none of them is part of the price paid."""
         tx = await self.rpc.get_transaction(sig)
         if not tx:
             raise RuntimeError("transaction not found")
@@ -275,16 +344,29 @@ class LiveBroker:
         def tok(bal: list[dict[str, Any]]) -> int:
             return sum(int(b["uiTokenAmount"]["amount"]) for b in bal or [] if b.get("owner") == self.wallet and b.get("mint") == mint)
 
-        return tok(meta.get("postTokenBalances")) - tok(meta.get("preTokenBalances")), sol_delta, int(meta.get("fee") or 0)
+        cost = int(meta.get("fee") or 0)
+        for ix in tx["transaction"]["message"].get("instructions") or []:
+            p = ix.get("parsed") if ix.get("program") == "system" else None
+            info = p.get("info") or {} if isinstance(p, dict) and p.get("type") == "transfer" else {}
+            if info.get("source") == self.wallet and info.get("destination") in TIP_ACCOUNTS:
+                cost += int(info["lamports"])
+        for b in meta.get("postTokenBalances") or []:
+            n = b.get("accountIndex")
+            if b.get("owner") == self.wallet and b.get("mint") == mint and n is not None and not meta["preBalances"][n]:
+                cost += int(meta["postBalances"][n])
+        return tok(meta.get("postTokenBalances")) - tok(meta.get("preTokenBalances")), sol_delta, cost
 
     async def buy(self, mint: str, decimals: int, size_usd: float, mid_price: float, sol_price: float, cfg: TradingConfig) -> Fill:
         lamports = int(size_usd / sol_price * LAMPORTS_PER_SOL)
         reserve = int(cfg.min_sol_reserve * LAMPORTS_PER_SOL)
+        fees = fees_for(cfg, "BUY")
+        if fees.tip_lamports and self.jito is None:
+            return Fill(ok=False, side="BUY", in_amount_raw=lamports, error="a Jito tip is set but Jito is not available")
         try:
             bal = await self.sol_balance()
         except Exception as e:
             return Fill(ok=False, side="BUY", in_amount_raw=lamports, error=f"balance check failed: {e}", retryable=True)
-        if bal < lamports + reserve + self.max_priority_lamports + ATA_RENT_BUFFER_LAMPORTS:
+        if bal < lamports + reserve + fees.most + ATA_RENT_BUFFER_LAMPORTS:
             return Fill(ok=False, side="BUY", in_amount_raw=lamports, error=f"insufficient SOL balance ({bal} lamports)")
         try:
             q = await self.jupiter.quote(SOL_MINT, mint, lamports, cfg.max_slippage_bps)
@@ -294,10 +376,10 @@ class LiveBroker:
             if impact is not None and impact > cfg.max_price_impact_pct:
                 return Fill(ok=False, side="BUY", in_amount_raw=lamports, quote=_slim(q), price_impact_pct=impact,
                             error=f"price impact {impact:.2f}% exceeds max")
-            signed, lvbh, prio = await self._prepare(q, lamports + self.max_priority_lamports + ATA_RENT_BUFFER_LAMPORTS + 10_000)
+            signed, lvbh, prio = await self._prepare(q, lamports + fees.most + ATA_RENT_BUFFER_LAMPORTS + 10_000, fees)
         except Exception as e:
             return Fill(ok=False, side="BUY", in_amount_raw=lamports, error=f"pre-execution check failed: {e}", retryable=True)
-        sig, status, err = await self._send_and_confirm(signed, lvbh)
+        sig, status, err = await self._send_and_confirm(signed, lvbh, tip=bool(fees.tip_lamports))
         f = Fill(ok=False, side="BUY", in_amount_raw=lamports, quoted_out_raw=int(q["outAmount"]), signature=sig, tx_status=status,
                  last_valid_block_height=lvbh, quote=_slim(q), error=err, retryable=status in ("FAILED", "EXPIRED"))
         if status != "CONFIRMED":
@@ -323,6 +405,7 @@ class LiveBroker:
         return f
 
     async def sell(self, mint: str, decimals: int, qty_raw: int, mid_price: float | None, sol_price: float, cfg: TradingConfig) -> Fill:
+        fees = fees_for(cfg, "SELL")
         try:
             held = await self.rpc.get_token_balance_raw(self.wallet, mint)
         except Exception as e:
@@ -333,7 +416,7 @@ class LiveBroker:
         try:
             q = await self.jupiter.quote(mint, SOL_MINT, qty, cfg.max_slippage_bps)
             validate_quote(q, mint, SOL_MINT, qty, cfg.max_slippage_bps)
-            signed, lvbh, _ = await self._prepare(q, self.max_priority_lamports + 20_000)  # a sell should never lose more than fees
+            signed, lvbh, _ = await self._prepare(q, fees.most + 20_000, fees)  # a sell should never lose more than fees
         except Exception as e:
             return Fill(ok=False, side="SELL", in_amount_raw=qty, error=f"pre-execution check failed: {e}", retryable=True)
         sig, status, err = await self._send_and_confirm(signed, lvbh)

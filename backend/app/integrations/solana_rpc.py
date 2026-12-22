@@ -14,6 +14,10 @@ class RpcError(Exception):
     pass
 
 
+class RpcRejected(RpcError):
+    """The node answered and refused, and no other node was asked before: a transaction sent this way did not go out."""
+
+
 class SolanaRpc:
     def __init__(self, clients: list[HttpClient]) -> None:
         if not clients:
@@ -42,7 +46,7 @@ class SolanaRpc:
                 if isinstance(err, dict) and err.get("code") in (429, -32005, -32429):
                     errors.append(f"rate limited: {err}")
                     continue
-                raise RpcError(f"{method}: {err}")
+                raise (RpcError if errors or "already" in str(err).lower() else RpcRejected)(f"{method}: {err}")
             if idx != self._primary:
                 log.warning("RPC failover: switching primary to endpoint #%d", idx)
                 self._primary = idx

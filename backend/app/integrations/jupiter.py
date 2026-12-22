@@ -31,7 +31,9 @@ class JupiterClient:
             raise ValueError(f"no route: {str(q)[:200]}")
         return q
 
-    async def build_swap(self, quote: dict[str, Any], user_pubkey: str, max_priority_lamports: int) -> dict[str, Any]:
+    async def build_swap(self, quote: dict[str, Any], user_pubkey: str, max_priority_lamports: int, level: str = "high",
+                         tip_lamports: int = 0) -> dict[str, Any]:
+        """Priority fee up to the maximum, or a Jito tip of exactly `tip_lamports`: the API accepts one or the other."""
         return await self.http.post(
             "/swap/v1/swap",
             json={
@@ -39,9 +41,9 @@ class JupiterClient:
                 "userPublicKey": user_pubkey,
                 "wrapAndUnwrapSol": True,
                 "dynamicComputeUnitLimit": True,
-                "prioritizationFeeLamports": {
-                    "priorityLevelWithMaxLamports": {"maxLamports": max_priority_lamports, "priorityLevel": "high"}
-                },
+                "prioritizationFeeLamports": {"jitoTipLamports": tip_lamports} if tip_lamports else {
+                    "priorityLevelWithMaxLamports": {"maxLamports": max_priority_lamports, "priorityLevel": level}
+                } if max_priority_lamports else 0,
             },
         )
 

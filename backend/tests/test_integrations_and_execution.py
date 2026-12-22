@@ -164,7 +164,7 @@ class _FakeJup:
     def __init__(self, tx_b64):
         self.tx = tx_b64
 
-    async def build_swap(self, q, user, prio):
+    async def build_swap(self, q, user, prio, level="high", tip=0):
         return {"swapTransaction": self.tx, "lastValidBlockHeight": 10, "prioritizationFeeLamports": 5000}
 
 

@@ -20,6 +20,7 @@ from app.engine.safety import SafetyGate
 from app.integrations.dexscreener import DexScreenerClient
 from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.http import HealthRegistry, HttpClient
+from app.integrations.jito import JitoClient
 from app.integrations.jupiter import JupiterClient
 from app.integrations.pumpfun import PumpFunChain
 from app.integrations.pumpportal import PumpPortalClient
@@ -50,6 +51,7 @@ class Services:
     executor: ExecutorAgent
     paper_broker: PaperBroker
     http_clients: list[HttpClient]
+    jito: JitoClient | None = None
     pumpfun: PumpFunChain | None = None
     funds: FundsManager | None = None
     discovery_health: DiscoveryHealth | None = None
@@ -80,6 +82,8 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
         HttpClient(f"solana_rpc#{i}", url, health.get("solana_rpc"), rate_per_sec=4, max_retries=1, transport=transport)
         for i, url in enumerate(settings.rpc_url_list)
     ]
+    # no retries here: the broker sends the same signed transaction again by itself, which can never execute twice
+    jito_http = HttpClient("jito", settings.jito_url, health.get("jito"), rate_per_sec=1, timeout=8, max_retries=0, transport=transport)
     advisor = None
     ai = health.get("claude_advisor", requires_credentials=True)
     ai.configured = settings.ai_advisor_enabled
@@ -109,7 +113,7 @@ def build_services(settings: Settings, db: Database | None = None, transport=Non
         settings=settings, db=db, health=health, config=config, dex=dex, gecko=gecko, pumpportal=pumpportal, rugcheck=rug, jupiter=jup, rpc=rpc,
         logger=logger, scout=ScoutAgent(dex, logger, pumpportal=pumpportal, gecko=gecko, queue=queue, health=dhealth), filter=FilterAgent(rug, rpc, logger), analyst=AnalystAgent(advisor, logger),
         risk=RiskManager(logger), executor=ExecutorAgent(db, logger), paper_broker=PaperBroker(jup),
-        http_clients=[dex_http, gecko_http, rug_http, jup_http, *rpc_https], pumpfun=PumpFunChain(rpc),
+        http_clients=[dex_http, gecko_http, rug_http, jup_http, jito_http, *rpc_https], jito=JitoClient(jito_http), pumpfun=PumpFunChain(rpc),
         funds=FundsManager(settings, db, rpc, logger, config),
         discovery_health=dhealth, chain_events=chain_events, chain_logs=chain_logs,
     )

@@ -51,6 +51,9 @@ SECTIONS: tuple[Section, ...] = (
         S("daily_loss_limit_sol", "Stop buying at daily loss (0 = off)", "وقّف الشراء عند خسارة يومية (0 = مقفول)", 0.1, "SOL", 0, 1000, "up0"),
         S("tp_levels", "Take-profit levels: gain%:sell%", "مستويات الربح: الربح%:نسبة البيع%"),
         S("buy_retries", "Buy retries", "إعادة محاولة الشراء", 1, "", 0, 5),
+        S("priority_level", "Priority fee level", "مستوى رسوم السرعة"),
+        S("max_priority_fee_sol", "Max priority fee per transaction", "أقصى رسوم سرعة للعملية", 0.0001, "SOL", 0, 0.02, "up"),
+        S("jito_tip_sol", "Jito tip per buy (0 = off)", "بقشيش Jito لكل شراء (0 = مقفول)", 0.0001, "SOL", 0, 0.02, "up"),
     )),
     Section("safety", "🛟", "Safety checks (always on)", "فحوصات الأمان (شغالة دايمًا)", (
         S("safety_max_top10_pct", "Max top-10 holders", "أقصى نسبة لأكبر 10 محافظ", 1, "%", 5, 70, "up"),

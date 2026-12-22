@@ -76,6 +76,13 @@ class BasicMode(StrEnum):
     SCALP = "SCALP"  # pullbacks on established pairs and graduated coins
 
 
+class PriorityLevel(StrEnum):
+    """Jupiter's names: how much others paid recently for the same accounts."""
+    MEDIUM = "medium"
+    HIGH = "high"
+    VERY_HIGH = "veryHigh"
+
+
 class Source(StrEnum):
     """What brought a coin to the bot (engine/sources.py)."""
     PUMPFUN = "pumpfun"  # new launches still on the Pump.fun bonding curve
@@ -230,7 +237,18 @@ class TradingConfig(BaseModel):
     max_total_exposure_sol: float = Field(0.0, ge=0)
     daily_loss_limit_sol: float = Field(0.0, ge=0)  # today's trading loss, closed and open: reaching it stops all buying
     tp_levels: str = ""  # "50:25, 100:50" replaces the single take-profit; what is left rides the trailing stop
+    # --- what a real transaction pays to get in quickly (brokers.fees_for) ---
+    priority_level: PriorityLevel = PriorityLevel.HIGH
+    max_priority_fee_sol: float = Field(0.0002, ge=0, le=0.02)  # never more than this per transaction
+    jito_tip_sol: float = Field(0.0, ge=0, le=0.02)  # buys only, instead of the priority fee (0 = off)
     buy_retries: int = Field(1, ge=0, le=5)  # only after an attempt that provably did not go through
+
+    @field_validator("jito_tip_sol")
+    @classmethod
+    def _jito_tip(cls, v: float) -> float:
+        if 0 < v < 0.000001:
+            raise ValueError("Jito accepts tips from 0.000001 SOL (0 = off)")
+        return v
 
     @field_validator("tp_levels")
     @classmethod

@@ -74,6 +74,15 @@ the pool's liquidity, or the maximum hold time.
 | `daily_loss_limit_sol` | 0 | Today's trading loss, closed and open, that stops all buying until `/resume` (0 = off) |
 | `tp_levels` | empty | Several take-profits, as `gain:share` of the original position. `50:25, 100:50` sells 25% at +50% and 50% at +100%; the rest rides the trailing stop. Replaces the single take-profit. After the first sale the stop moves to the entry price |
 | `buy_retries` | 1 | Extra buy attempts, only when the last one provably did not go through |
+| `priority_level` | high | Priority fee compared with what others pay now: `medium`, `high` or `veryHigh` |
+| `max_priority_fee_sol` | 0.0002 | Never pay more than this per transaction. The fee is paid even when the swap fails |
+| `jito_tip_sol` | 0 | Send buys through Jito with this tip, instead of a priority fee (0 = off) |
+
+**Priority fee or Jito tip?** A higher priority fee gets a transaction in sooner when the network is busy. A Jito tip sends your
+buys privately, so sandwich bots cannot see them coming, and is only paid when the buy goes through; but a buy with a low tip
+may not go through at all. Sells always use the priority fee, because through Jito alone a stop-loss could wait too long. Keep
+these costs small next to your buy amount: 0.001 SOL is 2% of a 0.05 SOL buy, paid again on the way out. Paper trades count
+the tip and an estimate of a raised priority fee.
 
 Exits are fixed when a trade opens: changing settings, mode or preset never moves the stop or target of an open trade.
 

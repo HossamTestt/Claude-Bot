@@ -40,7 +40,8 @@ class ExecutorAgent(BaseAgent):
         self.retry_delay_s = retry_delay_s
         self.filled = 0
         self.failed = 0
-        self._lock = asyncio.Lock()  # serialise order placement (single writer)
+        # one buy and one sell at a time. Separate: a buy waiting a minute for its confirmation must not hold up a stop-loss
+        self._locks = {"BUY": asyncio.Lock(), "SELL": asyncio.Lock()}
 
     async def _create_order(self, key: str, **fields) -> int:  # noqa: ANN003
         try:
@@ -57,7 +58,7 @@ class ExecutorAgent(BaseAgent):
                       proposal_id: int | None = None, position_id: int | None = None,
                       abort: Callable[[], str | None] | None = None) -> tuple[int | None, Fill]:
         """`abort` is asked before every attempt; a reason stops the order there (the kill switch must also stop retries)."""
-        async with self._lock, self.task(f"{side.lower()}", items_in=1) as ctx:
+        async with self._locks[side], self.task(f"{side.lower()}", items_in=1) as ctx:
             in_mint, out_mint = (SOL_MINT, mint) if side == "BUY" else (mint, SOL_MINT)
             try:
                 order_id = await self._create_order(

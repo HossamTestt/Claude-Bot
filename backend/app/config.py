@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     rugcheck_base_url: str = "https://api.rugcheck.xyz"
     jupiter_base_url: str = "https://lite-api.jup.ag"
     jupiter_api_key: SecretStr = SecretStr("")
+    jito_url: str = "https://mainnet.block-engine.jito.wtf"  # used only when jito_tip_sol is set
     solana_rpc_urls: str = "https://api.mainnet-beta.solana.com"
     # --- real-time on-chain discovery (logsSubscribe per program; see integrations/solana_logs.py) ---
     # Empty = derived from the first SOLANA_RPC_URLS entry (https -> wss). The public endpoint works but drops the
