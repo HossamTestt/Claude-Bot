@@ -37,6 +37,16 @@ class Section:
 
 S = Setting
 SECTIONS: tuple[Section, ...] = (
+    Section("safety", "🛟", "Safety checks (always on)", "فحوصات الأمان (شغالة دايمًا)", (
+        S("safety_max_top10_pct", "Max top-10 holders", "أقصى نسبة لأكبر 10 محافظ", 1, "%", 5, 70, "up"),
+        S("safety_max_dev_pct", "Max dev wallet", "أقصى نسبة لمحفظة صاحب العملة", 1, "%", 0, 30, "up"),
+        S("safety_min_liquidity_usd", "Min pool liquidity", "أقل سيولة للـ pool", 1000, "$", 1000, 5_000_000, "down"),
+        S("safety_min_curve_sol", "Min real SOL in curve", "أقل SOL حقيقي في الـ curve", 0.5, "SOL", 0.5, 85, "down"),
+        S("safety_min_market_cap_usd", "Min market cap", "أقل ماركت كاب", 1000, "$", 1000, 10_000_000, "down"),
+        S("safety_min_lp_locked_pct", "Min LP burned/locked", "أقل LP محروق/مقفول", 5, "%", 50, 100, "down"),
+        S("safety_max_tax_pct", "Max token tax", "أقصى ضريبة على العملة", 0.5, "%", 0, 10, "up"),
+        S("safety_max_round_trip_loss_pct", "Max buy + sell cost", "أقصى تكلفة شراء + بيع", 1, "%", 1, 25, "up"),
+    )),
     Section("main", "🎛", "Strategy & switches", "الاستراتيجية والتشغيل", (
         S("mode", "Trading mode", "وضع التداول"),
         S("strategy", "Strategy", "الاستراتيجية"),

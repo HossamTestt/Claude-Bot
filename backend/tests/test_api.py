@@ -104,3 +104,15 @@ async def test_errors_do_not_leak_internals(client):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app, raise_app_exceptions=False), base_url="http://t") as c:
         r = await c.post("/api/v1/control/scan-now", headers=H)
     assert r.status_code == 500 and "secret" not in r.text and "correlation_id" in r.json()
+
+
+@pytest.mark.asyncio
+async def test_stop_buying_and_blacklist_endpoints(client):
+    r = await client.post("/api/v1/control/stop-buying", headers=H)
+    assert r.status_code == 200 and r.json()["halted"] is True
+    r = await client.post("/api/v1/blacklist", headers=H, json={"address": GOOD, "kind": "tokens", "note": "scam"})
+    assert r.json()["tokens"] == {GOOD: "scam"} == (await client.get("/api/v1/blacklist", headers=H)).json()["tokens"]
+    assert (await client.post("/api/v1/blacklist", headers=H, json={"address": "0" * 40, "kind": "tokens"})).status_code == 400
+    r = await client.post("/api/v1/blacklist", headers=H, json={"address": GOOD, "kind": "tokens", "listed": False})
+    assert r.json()["tokens"] == {}
+    assert (await client.post("/api/v1/control/stop-buying")).status_code == 401

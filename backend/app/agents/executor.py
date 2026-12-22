@@ -10,6 +10,7 @@ Safety properties:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -53,7 +54,9 @@ class ExecutorAgent(BaseAgent):
 
     async def execute(self, broker: Broker, *, key: str, side: str, token_id: int, mint: str, decimals: int, cfg: TradingConfig,
                       sol_price: float, mid_price: float | None, size_usd: float | None = None, qty_raw: int | None = None,
-                      proposal_id: int | None = None, position_id: int | None = None) -> tuple[int | None, Fill]:
+                      proposal_id: int | None = None, position_id: int | None = None,
+                      abort: Callable[[], str | None] | None = None) -> tuple[int | None, Fill]:
+        """`abort` is asked before every attempt; a reason stops the order there (the kill switch must also stop retries)."""
         async with self._lock, self.task(f"{side.lower()}", items_in=1) as ctx:
             in_mint, out_mint = (SOL_MINT, mint) if side == "BUY" else (mint, SOL_MINT)
             try:
@@ -67,6 +70,11 @@ class ExecutorAgent(BaseAgent):
 
             fill: Fill | None = None
             for attempt in range(1, self.max_attempts + 1):
+                why = abort() if abort else None
+                if why:
+                    fill = Fill(ok=False, side=side, error=why)
+                    await self._record(order_id, fill, attempt - 1)
+                    break
                 if side == "BUY":
                     assert size_usd is not None and mid_price is not None
                     fill = await broker.buy(mint, decimals, size_usd, mid_price, sol_price, cfg)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationError
@@ -449,6 +449,36 @@ class KillBody(BaseModel):
 @router.post("/control/kill-switch", dependencies=control)
 async def kill(req: Request, body: KillBody) -> dict[str, Any]:
     return await sup(req).kill_switch(body.reason, actor="USER", emergency=True)
+
+
+@router.post("/control/stop-buying", dependencies=control)
+async def stop_buying(req: Request) -> dict[str, Any]:
+    """Stops every new buy; open positions stay open and keep their exits."""
+    return await sup(req).stop_buying(actor="USER")
+
+
+class BlacklistBody(BaseModel):
+    address: str = Field(..., min_length=32, max_length=44)
+    kind: Literal["tokens", "devs"]
+    listed: bool = True
+    note: str = Field("", max_length=200)
+
+
+@router.get("/blacklist")
+async def get_blacklist(req: Request) -> dict[str, Any]:
+    return sup(req).svc.config.blacklist
+
+
+@router.post("/blacklist", dependencies=control)
+async def set_blacklist(req: Request, body: BlacklistBody) -> dict[str, Any]:
+    s_ = sup(req)
+    try:
+        await s_.svc.config.set_blacklisted(body.address, body.kind, body.listed, body.note, by="api_user")
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e)) from None
+    await s_.svc.logger.log("WARNING", "SUPERVISOR", "blacklist_changed", f"{body.address} {'added to' if body.listed else 'removed from'} blacklist {body.kind}",
+                            {"address": body.address, "kind": body.kind, "listed": body.listed})
+    return s_.svc.config.blacklist
 
 
 @router.post("/control/resume", dependencies=control)

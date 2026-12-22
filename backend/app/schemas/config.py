@@ -78,6 +78,18 @@ class TradingConfig(BaseModel):
     weights: ScoringWeights = ScoringWeights()
     filters: FilterRules = FilterRules()
 
+    # --- safety gate (engine/safety.py): checked before EVERY buy, in every mode and for every source ---
+    # Only the thresholds can be edited. The bounds are deliberate: no value switches a check off. Mint and freeze authority,
+    # restrictive Token-2022 extensions and the simulated sell have no threshold at all: failing one always skips the coin.
+    safety_max_top10_pct: float = Field(40.0, ge=5, le=70)
+    safety_max_dev_pct: float = Field(10.0, ge=0, le=30)
+    safety_min_liquidity_usd: float = Field(5_000, ge=1_000)  # DEX pools
+    safety_min_curve_sol: float = Field(2.0, ge=0.5, le=85)  # bonding curve: the SOL that sells are paid from
+    safety_min_market_cap_usd: float = Field(6_000, ge=1_000)
+    safety_min_lp_locked_pct: float = Field(90.0, ge=50, le=100)  # of the pool being traded; a bonding curve has no LP
+    safety_max_tax_pct: float = Field(0.0, ge=0, le=10)  # Token-2022 transfer fee, charged on buys and on sells
+    safety_max_round_trip_loss_pct: float = Field(10.0, ge=1, le=25)  # quoted: buy our size and sell it straight back
+
     # risk
     max_position_pct: float = Field(1.0, gt=0, le=100)
     max_position_usd: float = Field(10, gt=0)

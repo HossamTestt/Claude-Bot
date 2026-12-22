@@ -30,6 +30,7 @@ describe("proxy allow-list", () => {
     expect(isAllowedPath("discovery/health")).toBe(true);
     expect(isAllowedPath("performance/analysis")).toBe(true);
     expect(isAllowedPath("control/kill-switch")).toBe(true);
+    expect(isAllowedPath("control/stop-buying")).toBe(true);
     expect(isAllowedPath("control/live/authorize")).toBe(true);
     expect(isAllowedPath("funds")).toBe(true); // read-only wallet overview
     expect(isAllowedPath("funds/withdraw")).toBe(false); // withdrawals never go through the browser

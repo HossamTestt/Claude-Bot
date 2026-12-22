@@ -31,6 +31,7 @@ from app.schemas.config import (
 
 TRADING_KEY = "trading"
 RUNTIME_KEY = "runtime"
+BLACKLIST_KEY = "blacklist"  # {"tokens": {address: note}, "devs": {address: note}}: shared by every preset
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -85,12 +86,16 @@ class ConfigStore:
         self.trading = TradingConfig()
         self.runtime: dict[str, Any] = {"halted": False, "halt_reason": None, "live_authorized": False}
         self.migration_log: list[str] = []  # what load() changed, for the audit log
+        self.blacklist: dict[str, dict[str, str]] = {"tokens": {}, "devs": {}}
 
     async def load(self) -> None:
         self.migration_log = []
         async with self.db.session() as s:
             t = await s.get(ConfigEntry, TRADING_KEY)
             r = await s.get(ConfigEntry, RUNTIME_KEY)
+            b = await s.get(ConfigEntry, BLACKLIST_KEY)
+            if b is not None:
+                self.blacklist = {k: dict(b.value.get(k) or {}) for k in ("tokens", "devs")}
             if r is not None:
                 self.runtime.update(r.value)
             if t is None:
@@ -163,6 +168,29 @@ class ConfigStore:
             # switch to APPROVAL would silently route approved trades to the live broker
             await self.set_runtime(live_authorized=False)
         return new
+
+    async def set_blacklisted(self, address: str, kind: str, listed: bool, note: str = "", by: str = "user") -> None:
+        """Add or remove a token or dev wallet. kind: "tokens" | "devs"."""
+        from solders.pubkey import Pubkey
+
+        if kind not in self.blacklist:
+            raise ValueError("kind must be tokens or devs")
+        try:
+            Pubkey.from_string(address)
+        except ValueError:
+            raise ValueError("not a valid Solana address") from None
+        new = {k: dict(v) for k, v in self.blacklist.items()}
+        if listed:
+            new[kind][address] = note[:200]
+        else:
+            new[kind].pop(address, None)
+        async with self.db.session() as s:
+            row = await s.get(ConfigEntry, BLACKLIST_KEY)
+            if row is None:
+                s.add(ConfigEntry(key=BLACKLIST_KEY, value=new, updated_by=by[:32]))
+            else:
+                row.value, row.updated_by = new, by[:32]
+        self.blacklist = new
 
     async def set_runtime(self, **kw: Any) -> None:
         self.runtime.update(kw)

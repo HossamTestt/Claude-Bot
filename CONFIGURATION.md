@@ -20,6 +20,33 @@ All defaults are *initial configurable values*. None of them has been validated 
 Autonomous execution (`autonomous`) can be switched off in any mode: the pipeline still analyses
 and risk-checks, but never opens positions.
 
+## Safety checks (always on)
+
+Every buy passes these first, whatever found the coin and in every mode, including a manual Telegram buy. They cannot be
+switched off; only the limits below move, within bounds. If something cannot be read, the coin is skipped. Each skip is
+logged as `safety_skip` with its reason.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `safety_max_top10_pct` | 40 | Max % held by the 10 largest wallets (pools and lockers excluded) |
+| `safety_max_dev_pct` | 10 | Max % held by the wallet that created the coin |
+| `safety_min_liquidity_usd` | 5000 | Min pool liquidity |
+| `safety_min_curve_sol` | 2 | Coins on the Pump.fun curve: min real SOL in the curve (they have no LP yet) |
+| `safety_min_market_cap_usd` | 6000 | Min market cap |
+| `safety_min_lp_locked_pct` | 90 | Min % of the traded pool's LP that is burned or locked |
+| `safety_max_tax_pct` | 0 | Max token tax; a tax that can still be raised is always refused |
+| `safety_max_round_trip_loss_pct` | 10 | Max quoted cost of buying and selling straight back |
+
+No setting exists for these: mint and freeze authority must be revoked, restrictive Token-2022 extensions are refused, and
+a **sell is simulated** on-chain (unsigned, nothing is sent) with an existing holder's wallet. The simulation shows that
+holders can sell now; it cannot promise that they still can later.
+
+Blacklist (shared by everything): Telegram `/block token <address>`, `/block dev <address>`, `/unblock`, `/blocked`, or
+`GET`/`POST /api/v1/blacklist`.
+
+Stop buying: Telegram `/stopbuy` or **Stop buying** on the dashboard stops all new buys at once and keeps managing open
+trades. `/kill` also runs `emergency_action`. `/resume` undoes both.
+
 ## Trading settings
 
 | Setting | Default | Meaning |

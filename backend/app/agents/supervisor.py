@@ -40,6 +40,7 @@ from app.engine.lifecycle import State
 from app.engine.mood import MarketMood, Mood
 from app.engine.portfolio import metrics_from_closed, open_pnl, paper_account, portfolio_state, position_value
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
+from app.engine.safety import SafetyResult
 from app.engine.signal_lab import SignalLab
 from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
@@ -122,6 +123,7 @@ class Supervisor(BaseAgent):
         self.scan_paused = False
         self.notifier = None  # e.g. TelegramBot: has .notify(text), must never block or raise
         self._entry_reason: dict[str, str] = {}
+        self.safety_skips: dict[str, list[str]] = {}  # mint -> why the safety gate last refused it
         self.launches = LaunchTracker()
         self._launches_restored = False
         self._last_chain_prune: datetime | None = None
@@ -1030,15 +1032,54 @@ class Supervisor(BaseAgent):
             return None
         return (size_usd / (out / 10 ** int(dec)) / c.market.price_usd - 1) * 100
 
-    async def _execute_entry(self, prop_id: int, c: Candidate, by: str) -> bool:
-        cfg = self.cfg
-        broker = self.execution_broker()
+    async def _safety_pass(self, prop_id: int, c: Candidate, by: str) -> bool:
+        """The always-on safety checks (engine/safety.py), with data read now. A failure closes the proposal and is logged."""
+        async with self.svc.db.session() as s:
+            size = (await s.get(TradeProposal, prop_id)).size_usd or 0.0
+        try:
+            res = await self.svc.safety.check(c, size, self.cfg, await self.get_sol_price())
+        except Exception as e:  # noqa: BLE001 - no SOL price: nothing can be sized or checked
+            res = SafetyResult([f"SOL price unavailable ({type(e).__name__})"])
+        if res.ok:
+            return True
         async with self.svc.db.session() as s:
             prop = await s.get(TradeProposal, prop_id)
+            if prop.status != "PENDING":
+                return False  # expired or already decided while the checks were running
+            prop.status, prop.decided_at, prop.decided_by = "RISK_REJECTED", datetime.now(UTC), "SAFETY"
+            opp = await s.get(Opportunity, prop.opportunity_id) if prop.opportunity_id else None
+            if opp is not None:
+                await lifecycle.transition(s, opp, State.RISK_REJECTED, "SAFETY", {"reasons": res.issues, **res.facts})
+        self.safety_skips[c.mint] = res.issues
+        while len(self.safety_skips) > 200:
+            self.safety_skips.pop(next(iter(self.safety_skips)))
+        self._entry_reason.pop(c.mint, None)
+        await self.svc.logger.log("INFO", "RISK", "safety_skip", f"{c.symbol or c.mint[:8]}: skipped by the safety checks: {'; '.join(res.issues)}",
+                                  {"mint": c.mint, "reasons": res.issues, "by": by, **res.facts})
+        return False
+
+    def _buy_abort(self, mode: str) -> str | None:
+        """Asked before every buy attempt, so a stop or a mode change also stops the retries."""
+        if self.svc.risk.halted:
+            return f"halted: {self.svc.risk.halt_reason}"
+        now = self.execution_broker()
+        return None if now is not None and now.mode == mode else "trading mode changed"
+
+    async def _execute_entry(self, prop_id: int, c: Candidate, by: str) -> bool:
+        self.safety_skips.pop(c.mint, None)
+        if not self.svc.risk.halted and not await self._safety_pass(prop_id, c, by):
+            return False
+        # read after the safety checks: they take seconds, and the mode may have been changed meanwhile
+        cfg = self.cfg
+        broker = self.execution_broker()
+        blocked = None
+        async with self.svc.db.session() as s:
+            prop = await s.get(TradeProposal, prop_id)
+            if prop.status != "PENDING":
+                return False  # expired, or decided by a second tap, while the checks were running
             opp = await s.get(Opportunity, prop.opportunity_id) if prop.opportunity_id else None
             tok = await s.get(Token, prop.token_id)
             # final gate: re-check halt + mode immediately before execution
-            blocked = None
             if self.svc.risk.halted:
                 blocked = f"halted: {self.svc.risk.halt_reason}"
             elif broker is None or broker.mode != prop.mode:
@@ -1051,16 +1092,19 @@ class Supervisor(BaseAgent):
                     await lifecycle.transition(s, opp, State.RISK_REJECTED, "SUPERVISOR", {"reason": blocked})
                 elif opp is not None and opp.state == State.RISK_APPROVED.value:
                     await lifecycle.transition(s, opp, State.NOT_EXECUTED, "SUPERVISOR", {"reason": blocked})
-                await self.svc.logger.log("WARNING", self.name, "entry_blocked", f"{c.symbol}: entry blocked — {blocked}")
-                return False
-            prop.status = "APPROVED"
-            prop.decided_at, prop.decided_by = datetime.now(UTC), by
-            if opp is not None:
-                await lifecycle.transition(s, opp, State.EXECUTING, by, {"proposal_id": prop_id})
-            size, token_id, decimals, mint = prop.size_usd, tok.id, tok.decimals, tok.mint
-            strategy = (prop.risk_decision or {}).get("strategy") or Strategy.STANDARD.value
-            profile = (prop.risk_decision or {}).get("profile")
-            opp_id = opp.id if opp else None
+            else:
+                prop.status = "APPROVED"
+                prop.decided_at, prop.decided_by = datetime.now(UTC), by
+                if opp is not None:
+                    await lifecycle.transition(s, opp, State.EXECUTING, by, {"proposal_id": prop_id})
+                size, token_id, decimals, mint = prop.size_usd, tok.id, tok.decimals, tok.mint
+                strategy = (prop.risk_decision or {}).get("strategy") or Strategy.STANDARD.value
+                profile = (prop.risk_decision or {}).get("profile")
+                opp_id = opp.id if opp else None
+        if blocked:
+            # logged after the commit: the logger writes on its own connection
+            await self.svc.logger.log("WARNING", self.name, "entry_blocked", f"{c.symbol}: entry blocked — {blocked}")
+            return False
         try:
             sol = await self.get_sol_price()
         except Exception as e:
@@ -1068,7 +1112,8 @@ class Supervisor(BaseAgent):
         else:
             order_id, fill = await self.svc.executor.execute(broker, key=f"entry-proposal-{prop_id}", side="BUY", token_id=token_id, mint=mint,
                                                              decimals=decimals, cfg=cfg, sol_price=sol, mid_price=c.market.price_usd,
-                                                             size_usd=size, proposal_id=prop_id)
+                                                             size_usd=size, proposal_id=prop_id,
+                                                             abort=lambda: self._buy_abort(broker.mode))
         async with self.svc.db.session() as s:
             prop = await s.get(TradeProposal, prop_id)
             opp = await s.get(Opportunity, opp_id) if opp_id else None
@@ -1532,6 +1577,10 @@ class Supervisor(BaseAgent):
                     closed += 1
         return {"halted": True, "reason": reason, "closed_positions": closed}
 
+    async def stop_buying(self, actor: str = "USER") -> dict[str, Any]:
+        """Stop every new buy at once, whatever the source. Open positions stay open and keep their exits."""
+        return await self.kill_switch("buying stopped", actor=actor, emergency=False)
+
     def streak_since(self) -> datetime | None:
         v = self.svc.config.runtime.get("streak_reset_at")
         try:
@@ -1667,6 +1716,8 @@ class Supervisor(BaseAgent):
             prop = await s.get(TradeProposal, prop_id)
             prop.size_usd = min(prop.size_usd or dec.size_usd, dec.size_usd)
         ok = await self._execute_entry(prop_id, c, by=actor)
+        if not ok and mint in self.safety_skips:
+            return {"status": "RISK_REJECTED", "reasons": self.safety_skips[mint]}
         return {"status": "EXECUTED" if ok else "FAILED"}
 
     # ------------------------------------------------------------------ status

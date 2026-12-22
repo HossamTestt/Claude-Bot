@@ -62,7 +62,11 @@ COMMANDS = [
     ("balance", "الرصيد وآخر الإيداعات والسحوبات"),
     ("withdraw", "سحب SOL لمحفظتك: /withdraw 0.5 أو /withdraw all"),
     ("withdraw_confirm", "تأكيد السحب بالكود: /withdraw_confirm 123456"),
+    ("stopbuy", "وقّف أي شراء جديد فورًا (الصفقات المفتوحة تفضل متراقبة)"),
     ("kill", "إيقاف طوارئ وقفل كل الصفقات"),
+    ("block", "احظر عملة أو محفظة مطوّر: /block token العنوان أو /block dev العنوان"),
+    ("unblock", "شيل من الحظر: /unblock العنوان"),
+    ("blocked", "قائمة المحظورين"),
     ("resume", "استئناف التداول بعد الإيقاف"),
     ("help", "شرح الأوامر"),
 ]
@@ -244,7 +248,7 @@ class TelegramBot(SettingsMenu):
             [("⚙️ الإعدادات", "sh"), ("🎯 عملاتي", "scalps")],
             [("🆕 Pools جديدة ✅" if "NEW_POOL" in [str(p) for p in self.sup.cfg.snipe_profiles] else "🆕 Pools جديدة ❌", "newpool:toggle")],
             *([[("📝 طلبات الموافقة", "proposals")]] if st.get("mode") == "APPROVAL" else []),
-            [("🛑 إيقاف طوارئ", "kill")] if not st.get("halted") else [("✅ استئناف التداول", "resume")],
+            [("✋ وقّف الشراء", "stopbuy") if not st.get("halted") else ("✅ استئناف التداول", "resume"), ("🛑 إيقاف طوارئ", "kill")],
         ]
 
     async def handle_update(self, u: dict[str, Any]) -> None:
@@ -302,7 +306,8 @@ class TelegramBot(SettingsMenu):
             "positions": self.cmd_positions, "trades": self.cmd_trades, "demo": self.cmd_demo, "demo_start": self.cmd_demo_start,
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
-            "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume,
+            "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume, "stopbuy": self.cmd_stopbuy,
+            "block": self.cmd_block, "unblock": self.cmd_unblock, "blocked": self.cmd_blocked,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
             "newpool": self.cmd_newpool, "proposals": self.cmd_proposals, "prop": self.cmd_decide, "signals": self.cmd_signals,
             "deposit": self.cmd_deposit, "balance": self.cmd_balance, "withdraw": self.cmd_withdraw,
@@ -549,6 +554,34 @@ class TelegramBot(SettingsMenu):
         res = await self.sup.kill_switch("emergency stop from Telegram", actor="TELEGRAM", emergency=True)
         await self.send(chat_id, f"🛑 التداول متوقف. اتقفل {res.get('closed_positions', 0)} صفقة. للرجوع: /resume", self.menu_keyboard())
 
+    async def cmd_stopbuy(self, chat_id: int, _: list[str]) -> None:
+        await self.sup.stop_buying(actor="TELEGRAM")  # no confirmation: stopping must be instant, and /resume undoes it
+        await self.send(chat_id, "✋ الشراء وقف. الصفقات المفتوحة لسه متراقبة وهتقفل عند الربح أو وقف الخسارة. للرجوع: /resume", self.menu_keyboard())
+
+    async def cmd_block(self, chat_id: int, args: list[str]) -> None:
+        kind = {"token": "tokens", "dev": "devs"}.get(args[0].lower()) if args else None
+        if kind is None or len(args) < 2:
+            raise ValueError("الصيغة: /block token العنوان  أو  /block dev العنوان")
+        try:
+            await self.sup.svc.config.set_blacklisted(args[1], kind, True, " ".join(args[2:]), by="TELEGRAM")
+        except ValueError:
+            raise ValueError("العنوان مش صحيح.") from None
+        await self.send(chat_id, f"⛔ اتحظر. البوت مش هيشتري {'العملة دي' if kind == 'tokens' else 'أي عملة من المطوّر ده'}.", self.menu_keyboard())
+
+    async def cmd_unblock(self, chat_id: int, args: list[str]) -> None:
+        kinds = [k for k, v in self.sup.svc.config.blacklist.items() if args and args[0] in v]
+        if not kinds:
+            raise ValueError("العنوان ده مش في قائمة الحظر. شوف /blocked")
+        for k in kinds:
+            await self.sup.svc.config.set_blacklisted(args[0], k, False, by="TELEGRAM")
+        await self.send(chat_id, "✅ اتشال من الحظر.", self.menu_keyboard())
+
+    async def cmd_blocked(self, chat_id: int, _: list[str]) -> None:
+        bl = self.sup.svc.config.blacklist
+        lines = [f"<b>{name}</b> ({len(bl[k])})\n" + "\n".join(f"<code>{_e(a)}</code> {_e(n)}" for a, n in list(bl[k].items())[-20:])
+                 for k, name in (("tokens", "عملات"), ("devs", "مطوّرين")) if bl[k]]
+        await self.send(chat_id, "⛔ المحظورين\n" + "\n".join(lines) if lines else "مفيش حاجة محظورة.", self.menu_keyboard())
+
     async def cmd_resume(self, chat_id: int, _: list[str]) -> None:
         await self.sup.resume(actor="TELEGRAM")
         await self.send(chat_id, "✅ التداول رجع يشتغل.", self.menu_keyboard())
@@ -589,6 +622,8 @@ class TelegramBot(SettingsMenu):
         if res["ok"]:
             await self.send(chat_id, f"✅ اتفتحت صفقة على <b>{_e(a.symbol or a.mint[:6])}</b> بـ ${usd:,.2f} ({_e(res['mode'])}).\n"
                                      "البوت هيراقبها ويقفلها عند الربح أو وقف الخسارة. /positions", self.menu_keyboard())
+        elif res["reasons"]:
+            await self.send(chat_id, f"🛟 فحوصات الأمان رفضت العملة: {_e('; '.join(res['reasons'])[:400])}", self.menu_keyboard())
         else:
             await self.send(chat_id, "⚠️ الشراء ماتمش (السعر اتحرك أو السوق مش قادر ينفذ). شوف /log وجرب تاني.", self.menu_keyboard())
 

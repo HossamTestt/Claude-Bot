@@ -4,6 +4,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { isAllowedPath } from "@/lib/proxyPaths";
+import { crossSiteIssue } from "@/lib/sameOrigin";
 
 
 async function forward(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
@@ -12,6 +13,8 @@ async function forward(req: NextRequest, ctx: { params: Promise<{ path: string[]
   if (!isAllowedPath(joined)) {
     return NextResponse.json({ detail: "not found" }, { status: 404 });
   }
+  const refused = crossSiteIssue(req.method, req.headers);
+  if (refused) return NextResponse.json({ detail: refused }, { status: 403 });
   const backend = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
   const key = process.env.BOT_API_KEY;
   if (!key) {

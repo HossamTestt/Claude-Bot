@@ -59,7 +59,8 @@ async def test_bot_buys_the_dip_not_the_signal(supervisor, market, db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("impact", [-0.10, 0.08])
 async def test_quote_far_from_the_displayed_price_is_refused_both_ways(supervisor, market, db, impact):
-    await _snipe(supervisor, max_quote_deviation_pct=5, snipe_require_exit_route=False)
+    # the safety gate would refuse the 8% case first: widened so that the broker's own check is what is tested
+    await _snipe(supervisor, max_quote_deviation_pct=5, snipe_require_exit_route=False, safety_max_round_trip_loss_pct=25)
     market.add(risky())
     market.quote_impact = impact
     assert (await supervisor.scan_cycle())["entries"] == 0

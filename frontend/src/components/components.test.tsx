@@ -79,6 +79,16 @@ describe("TopBar", () => {
     expect(screen.getByRole("button", { name: /Resume trading/ })).toBeInTheDocument();
   });
 
+  it("stop buying acts at once and leaves open trades alone", async () => {
+    const ask = vi.spyOn(window, "confirm");
+    const f = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ halted: true, closed_positions: 0 }), { status: 200 }));
+    render(<TopBar data={dashboard()} connection="live" lastOk={Date.now()} onChanged={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /Stop buying/ }));
+    await waitFor(() => expect(screen.getByText(/Buying stopped/)).toBeInTheDocument());
+    expect(ask).not.toHaveBeenCalled();
+    expect(f).toHaveBeenCalledWith("/api/proxy/control/stop-buying", expect.objectContaining({ method: "POST" }));
+  });
+
   it("emergency stop calls the kill-switch endpoint after confirmation", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const f = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ halted: true, closed_positions: 2 }), { status: 200 }));

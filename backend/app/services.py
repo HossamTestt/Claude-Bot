@@ -15,6 +15,7 @@ from app.db.session import Database
 from app.engine.brokers import PaperBroker
 from app.engine.config_store import ConfigStore
 from app.engine.funds import FundsManager
+from app.engine.safety import SafetyGate
 from app.integrations.dexscreener import DexScreenerClient
 from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.http import HealthRegistry, HttpClient
@@ -53,6 +54,9 @@ class Services:
     discovery_health: DiscoveryHealth | None = None
     chain_events: ChainEventStore | None = None
     chain_logs: LogsSubscriber | None = None
+
+    def __post_init__(self) -> None:
+        self.safety = SafetyGate(self)  # every buy goes through it (Supervisor._execute_entry)
 
     async def aclose(self) -> None:
         await self.pumpportal.stop()

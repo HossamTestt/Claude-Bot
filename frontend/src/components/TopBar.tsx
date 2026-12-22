@@ -41,6 +41,19 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
     }
   }
 
+  async function stopBuying() {
+    setBusy(true); // no confirmation: it closes nothing and Resume undoes it
+    try {
+      await api("control/stop-buying", { method: "POST" });
+      setMsg("Buying stopped. Open trades are still managed.");
+    } catch (e) {
+      setMsg(`Stop buying failed: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  }
+
   async function resume() {
     if (!confirm("Resume trading? Risk limits still apply.")) return;
     setBusy(true);
@@ -97,6 +110,11 @@ export function TopBar({ data, connection, lastOk, onChanged }: { data: Dashboar
           className={`${btn} bg-ink-800 text-bone hover:bg-ink-700`}>
           {st?.scan_paused ? "Start scanning" : "Pause scanning"}
         </button>
+        {!st?.halted && (
+          <button onClick={stopBuying} disabled={busy || !data} className={`${btn} bg-ink-800 text-down hover:bg-ink-700`}>
+            Stop buying
+          </button>
+        )}
         <button onClick={emergency} disabled={busy || !data} className={`${btn} bg-down text-ink-950 hover:brightness-110`}>
           Emergency stop
         </button>

@@ -261,4 +261,4 @@ async def manual_buy(sup: Supervisor, a: Analysis, size_usd: float, by: str = "T
     await sup.svc.logger.log("INFO", "SUPERVISOR", "manual_buy", f"{a.symbol or a.mint[:8]}: manual buy ${size_usd:.2f} requested from Telegram",
                              {"mint": a.mint, "mode": broker.mode, "soft_issues": a.soft[:8]})
     ok = await sup._execute_entry(prop_id, a.candidate, by=by)
-    return {"ok": ok, "mode": broker.mode, "size_usd": size_usd}
+    return {"ok": ok, "mode": broker.mode, "size_usd": size_usd, "reasons": [] if ok else sup.safety_skips.get(a.mint, [])}

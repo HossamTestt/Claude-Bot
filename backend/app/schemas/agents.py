@@ -67,6 +67,7 @@ class SecurityReport(BaseModel):
     sources: list[str] = Field(default_factory=list)
     top10_holder_pct: float | None = None
     holder_count: int | None = None
+    holders: list[tuple[str, int]] = Field(default_factory=list, exclude=True)  # RugCheck: (owner, raw amount); not stored
     disclaimer: str = "A PASS means no configured rejection rule fired on available data. It is not a safety guarantee."
 
 

@@ -13,7 +13,7 @@ from tests.conftest import BAD, GOOD, FakeToken, make_candidate, pullback_bounce
 
 # STANDARD rejects this (top-10 38.5% > 35%, LP lock 10%) — the SNIPE profiles accept it: it is still a real token
 # (3000 holders, 1400 txns/h with 36% sellers, $120k/h volume on $200k liquidity). Default venue: young PumpSwap pool.
-RISKY = dict(top_holders=[12, 7, 5, 4, 3, 3, 2, 1, 1, 0.5], lp_locked=10, chg_m5=4, buys_m5=80, sells_m5=30, dex_id="pumpswap",
+RISKY = dict(top_holders=[12, 7, 5, 4, 3, 3, 2, 1, 1, 0.5], lp_locked=100, chg_m5=4, buys_m5=80, sells_m5=30, dex_id="pumpswap",
              age_minutes=120)
 
 
@@ -84,7 +84,7 @@ async def test_standard_skips_but_pumpswap_profile_enters_graduated_token(superv
     dict(liquidity=8_000, vol_h1=20_000),                    # liquidity < $10k
 ])
 async def test_pumpswap_refuses_fake_or_unexitable_tokens(supervisor, market, bad):
-    await _snipe(supervisor)
+    await _snipe(supervisor, snipe_profiles=["PUMPSWAP_DEX"])  # a young pool may be a valid NEW_POOL buy
     market.add(risky(BAD, "FAKE", **bad))
     summary = await supervisor.scan_cycle()
     assert summary["entries"] == 0 and summary["rejected"] == 1

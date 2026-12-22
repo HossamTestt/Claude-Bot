@@ -248,26 +248,19 @@ class PumpFunChain:
         return flow_from_transactions(txs, curve.address, creator, reaches_launch=len(sigs) < sample)
 
     async def holders(self, mint: str, curve: BondingCurve, creator: str | None) -> HolderStats | None:
-        res = await self.rpc.call("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
-        accts = (res or {}).get("value") or []
-        if not accts or curve.token_total_supply <= 0:
-            return None
-        addrs = [a["address"] for a in accts]
-        info = await self.rpc.call("getMultipleAccounts", [addrs, {"encoding": "jsonParsed", "commitment": "confirmed"}])
-        owners: list[str | None] = []
-        for v in (info or {}).get("value") or []:
-            parsed = ((v or {}).get("data") or {}).get("parsed") if isinstance((v or {}).get("data"), dict) else None
-            owners.append(((parsed or {}).get("info") or {}).get("owner"))
-        if len(owners) != len(accts):
+        return self.holder_stats(await self.rpc.largest_holders(mint), curve, creator)
+
+    @staticmethod
+    def holder_stats(accounts: list[tuple[str | None, int]], curve: BondingCurve, creator: str | None) -> HolderStats | None:
+        if not accounts or curve.token_total_supply <= 0:
             return None
         held: list[float] = []
         creator_amt = 0
-        for a, owner in zip(accts, owners, strict=True):
+        for owner, amt in accounts:
             if owner is None:
                 return None  # cannot tell a wallet from the curve's own account: don't guess
             if owner == curve.address:
                 continue
-            amt = int(a["amount"])
             held.append(amt / curve.token_total_supply * 100)
             if creator and owner == creator:
                 creator_amt += amt

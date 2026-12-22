@@ -61,6 +61,27 @@ class SolanaRpc:
         info["_program"] = (val.get("data") or {}).get("program")
         return info
 
+    async def largest_holders(self, mint: str) -> list[tuple[str | None, int]]:
+        """(owner wallet, raw amount) of the largest token accounts, at most 20. Owner None = could not be read."""
+        res = await self.call("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
+        accts = (res or {}).get("value") or []
+        if not accts:
+            return []
+        info = await self.call("getMultipleAccounts", [[a["address"] for a in accts], {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        owners: list[str | None] = []
+        for v in (info or {}).get("value") or []:
+            parsed = ((v or {}).get("data") or {}).get("parsed") if isinstance((v or {}).get("data"), dict) else None
+            owners.append(((parsed or {}).get("info") or {}).get("owner"))
+        if len(owners) != len(accts):
+            return []
+        return [(o, int(a["amount"])) for o, a in zip(owners, accts, strict=True)]
+
+    async def system_balances(self, wallets: list[str]) -> dict[str, int]:
+        """Lamports of the addresses that are ordinary wallets (owned by the System program); others are left out."""
+        res = await self.call("getMultipleAccounts", [wallets, {"encoding": "base64", "commitment": "confirmed"}])
+        vals = (res or {}).get("value") or []
+        return {w: int(v["lamports"]) for w, v in zip(wallets, vals, strict=False) if v and v.get("owner") == "1" * 32}
+
     async def get_balance_lamports(self, pubkey: str) -> int:
         res = await self.call("getBalance", [pubkey, {"commitment": "confirmed"}])
         return int(res["value"])

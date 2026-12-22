@@ -4,6 +4,7 @@ All external HTTP is served by httpx.MockTransport — tests never touch the net
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -29,6 +30,12 @@ from app.schemas.agents import Candidate, MarketData  # noqa: E402
 API_KEY = os.environ["API_KEY"]
 GOOD = "GoodToken1111111111111111111111111111111pump"
 BAD = "BadToken11111111111111111111111111111111pump"
+
+
+def wallet_address() -> str:
+    """An ordinary wallet (on the ed25519 curve), unlike Pubkey.new_unique(), which may look like a program address."""
+    from solders.keypair import Keypair
+    return str(Keypair().pubkey())
 
 
 @dataclass
@@ -58,6 +65,12 @@ class FakeToken:
     closes: list[float] | None = None  # 1-minute closes served as GeckoTerminal OHLCV (None → no chart)
     dex_id: str = "raydium"
     listed: bool = True  # appears in DexScreener's latest/boosted lists (launch tokens don't)
+    creator: str | None = field(default_factory=lambda: wallet_address())  # RugCheck's creator; None = unknown
+    creator_pct: float = 1.0
+    hidden_tax_pct: float = 0.0  # what a real sell loses although the quote looks fine
+    sell_blocked: bool = False  # honeypot: quotes work, the sell transaction fails on-chain
+    wallets: list[str] = field(default_factory=lambda: [wallet_address() for _ in range(4)])  # ordinary holders
+    extensions: list[dict[str, Any]] = field(default_factory=list)  # Token-2022, as jsonParsed
     new_pool: bool = False  # listed by GeckoTerminal's new_pools feed (a pool that just got liquidity)
 
 
@@ -144,8 +157,7 @@ class FakeMarket:
     def add_launch(self, launch: FakeLaunch, symbol: str = "LAUNCH") -> FakeLaunch:
         self.launches[launch.mint] = launch
         if not launch.holders:
-            from solders.pubkey import Pubkey
-            launch.holders = [(launch.creator, 3.0)] + [(str(Pubkey.new_unique()), 1.5) for _ in range(15)]
+            launch.holders = [(launch.creator, 3.0)] + [(wallet_address(), 1.5) for _ in range(15)]
         self.tokens[launch.mint] = FakeToken(launch.mint, symbol, price=launch.price_usd(self.sol_price), dex_id="pumpfun", listed=False,
                                              age_minutes=3, liquidity=launch.sol_bought * self.sol_price)
         return launch
@@ -225,12 +237,14 @@ class FakeMarket:
             return httpx.Response(404, json={"error": "not found"})
         supply = 1_000_000_000 * 10**t.decimals
         pair = f"pair-{t.mint[:10]}"
-        holders = [{"address": f"acct{i}", "owner": f"owner{i}", "pct": p} for i, p in enumerate(t.top_holders)]
+        holders = [{"address": f"acct{i}", "owner": t.wallets[i] if i < len(t.wallets) else f"owner{i}", "pct": p, "amount": int(supply * p / 100)}
+                   for i, p in enumerate(t.top_holders)]
         holders.insert(0, {"address": "poolvault", "owner": pair, "pct": 40.0})  # AMM pool — must be excluded
         return httpx.Response(200, json={
             "mint": mint, "token": {"mintAuthority": t.mint_authority, "freezeAuthority": t.freeze_authority, "supply": supply, "decimals": t.decimals},
             "topHolders": holders, "knownAccounts": {pair: {"name": "AMM", "type": "AMM"}}, "risks": t.risks, "rugged": t.rugged,
             "totalHolders": t.holders, "score_normalised": 1, "transferFee": {"pct": 0},
+            "creator": t.creator, "creatorBalance": int(supply * t.creator_pct / 100),
             "markets": [{"pubkey": pair, "lp": {"lpLockedPct": t.lp_locked}}], "insiderNetworks": [],
         })
 
@@ -261,6 +275,11 @@ class FakeMarket:
             return httpx.Response(200, json={"inputMint": inm, "outputMint": outm, "inAmount": str(amt), "outAmount": str(out),
                                              "otherAmountThreshold": str(out), "slippageBps": int(p["slippageBps"]), "priceImpactPct": "0.003",
                                              "routePlan": [{"swapInfo": {"label": "FakeAMM"}}]})
+        if req.url.path == "/swap/v1/swap":
+            b = json.loads(req.content)
+            q = b["quoteResponse"]
+            tx = {"mint": q["inputMint"], "out": int(q["outAmount"]), "user": b["userPublicKey"]}
+            return httpx.Response(200, json={"swapTransaction": base64.b64encode(json.dumps(tx).encode()).decode()})
         return httpx.Response(404)
 
     def _rpc(self, body: dict[str, Any]) -> httpx.Response:
@@ -287,10 +306,22 @@ class FakeMarket:
         if method == "getTokenLargestAccounts":
             la = self.launches.get(params[0])
             if la is None:
-                return ok({"value": []})
+                t = self.tokens.get(params[0])
+                return ok({"value": [{"address": f"wallet:{w}", "amount": str(10**15 // 100)} for w in (t.wallets if t else [])]})
             rows = [(la.curve, 100 - sum(p for _, p in la.holders))] + list(la.holders)
             rows.sort(key=lambda r: r[1], reverse=True)
             return ok({"value": [{"address": f"ta{i}-{owner[:8]}", "amount": str(int(pct / 100 * 1e15))} for i, (owner, pct) in enumerate(rows[:20])]})
+        if method == "simulateTransaction":
+            tx = json.loads(base64.b64decode(params[0]))
+            t = self.tokens[tx["mint"]]
+            if t.sell_blocked:
+                return ok({"value": {"err": {"InstructionError": [3, {"Custom": 6005}]}, "logs": [], "accounts": None}})
+            got = int(tx["out"] * (1 - t.hidden_tax_pct / 100)) - 100_000  # minus the priority fee
+            return ok({"value": {"err": None, "logs": [], "accounts": [{"lamports": 1_000_000_000 + got}]}})
+        if method == "getMultipleAccounts" and params[1].get("encoding") == "base64":
+            return ok({"value": [{"owner": "1" * 32, "lamports": 1_000_000_000} for _ in params[0]]})
+        if method == "getMultipleAccounts" and params[0] and params[0][0].startswith("wallet:"):
+            return ok({"value": [{"data": {"parsed": {"info": {"owner": a.split(":", 1)[1]}}}} for a in params[0]]})
         if method == "getMultipleAccounts":
             owners = {}
             for la in self.launches.values():
@@ -303,7 +334,7 @@ class FakeMarket:
             if not t:
                 return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"value": None}})
             info = {"decimals": t.decimals, "mintAuthority": t.mint_authority, "freezeAuthority": t.freeze_authority,
-                    "supply": str(10**15), "isInitialized": True}
+                    "supply": str(10**15), "isInitialized": True, "extensions": t.extensions}
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"value": {
                 "data": {"parsed": {"type": "mint", "info": info}, "program": "spl-token"}}}})
         if method == "getBlockHeight":

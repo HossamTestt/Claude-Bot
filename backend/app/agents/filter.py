@@ -14,7 +14,17 @@ from app.integrations.solana_rpc import SolanaRpc
 from app.schemas.agents import Candidate, SecurityReport, Verdict
 from app.schemas.config import FilterRules
 
-DANGEROUS_EXTENSIONS = ("permanentDelegate", "nonTransferable", "transferHook", "defaultAccountState")
+DANGEROUS_EXTENSIONS = ("permanentDelegate", "nonTransferable", "transferHook", "defaultAccountState", "pausableConfig", "pausable")
+
+
+def _chain_transfer_fee(extensions: list[dict[str, Any]]) -> tuple[float, bool] | None:
+    """(tax %, can it still be raised) from the on-chain Token-2022 transferFeeConfig; None when the token has none."""
+    for e in extensions:
+        if isinstance(e, dict) and e.get("extension") == "transferFeeConfig":
+            st = e.get("state") or {}
+            bps = max(float((st.get(k) or {}).get("transferFeeBasisPoints") or 0) for k in ("olderTransferFee", "newerTransferFee"))
+            return bps / 100, bool(st.get("transferFeeConfigAuthority"))
+    return None
 
 
 def _holder_metrics(report: dict[str, Any], pair_address: str | None) -> tuple[float | None, float | None, list[str]]:
@@ -95,6 +105,11 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
     if bad_ext:
         facts["restrictive_extensions"] = bad_ext
         reject.append(f"Restrictive Token-2022 extensions: {', '.join(bad_ext)}")
+    fee = _chain_transfer_fee(extensions)
+    if fee is not None:
+        facts["transfer_fee_pct"], facts["transfer_fee_changeable"] = fee
+        if fee[0] > 0 and rules.reject_transfer_fee:
+            reject.append(f"Transfer fee {fee[0]:g}% (sell tax / honeypot-like)")
     if ext_names:
         facts["token_extensions"] = sorted(x for x in ext_names if x)
 
@@ -139,7 +154,7 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
         facts["rugcheck_score_normalised"] = rug.get("score_normalised")
         tf = rug.get("transferFee") or {}
         if (tf.get("pct") or 0) > 0:
-            facts["transfer_fee_pct"] = tf.get("pct")
+            facts["transfer_fee_pct"] = max(float(tf["pct"]), float(facts.get("transfer_fee_pct") or 0))
             if rules.reject_transfer_fee:
                 reject.append(f"Transfer fee {tf.get('pct')}% (sell tax / honeypot-like)")
         for r in rug.get("risks") or []:
@@ -150,6 +165,11 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
                     reject.append(f"RugCheck danger: {r.get('name')}")
             else:
                 indicators.append(f"[{r.get('level') or 'info'}] {label}")
+        creator, rug_supply = rug.get("creator"), float((rug.get("token") or {}).get("supply") or 0)
+        if creator:
+            facts["creator"] = creator
+            if rug.get("creatorBalance") is not None and rug_supply > 0:
+                facts["creator_hold_pct"] = round(float(rug["creatorBalance"]) / rug_supply * 100, 2)
         top10, top1, notes = _holder_metrics(rug, m.pair_address)
         indicators.extend(notes)
         if top10 is None:
@@ -164,6 +184,10 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
                 reject.append(f"Largest holder owns {top1:.1f}% (> {rules.max_single_holder_pct:.0f}%)")
         # LP lock / burn evidence
         lp_pcts = [float((mk.get("lp") or {}).get("lpLockedPct") or 0) for mk in rug.get("markets") or []]
+        # the pool we would trade in: a locked side pool must not hide an unlocked main one
+        traded = next((mk for mk in rug.get("markets") or [] if m.pair_address and mk.get("pubkey") == m.pair_address), None)
+        if traded is not None and (traded.get("lp") or {}).get("lpLockedPct") is not None:
+            facts["traded_pool_lp_locked_pct"] = round(float(traded["lp"]["lpLockedPct"]), 2)
         if lp_pcts:
             best = max(lp_pcts)
             facts["lp_locked_or_burnt_pct"] = round(best, 2)
@@ -189,7 +213,8 @@ def evaluate(cand: Candidate, rug: dict[str, Any] | None, mint_info: dict[str, A
         review.append("Security report unavailable — cannot PASS without it")
 
     verdict = Verdict.REJECT if reject else Verdict.REVIEW if review else Verdict.PASS
-    return SecurityReport(
+    return SecurityReport(holders=[(h["owner"], int(h["amount"])) for h in (rug or {}).get("topHolders") or [] if h.get("owner") and h.get("amount")],
+                          
         mint=cand.mint, verdict=verdict, reasons=reject + review, risk_indicators=indicators,
         verified_facts=facts, unavailable=unavailable, sources=sources, top10_holder_pct=top10, holder_count=holder_count,
     )

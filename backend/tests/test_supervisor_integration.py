@@ -102,7 +102,8 @@ async def test_rpc_outage_falls_back_without_crashing(supervisor, market, db):
 @pytest.mark.asyncio
 async def test_failed_swap_marks_execution_failed_and_no_position(supervisor, market, db):
     market.add(FakeToken(GOOD, "GOOD"))
-    market.quote_impact = 0.2  # quotes far worse than mid → broker refuses
+    await supervisor.svc.config.update_trading({"max_price_impact_pct": 1}, "test")
+    market.quote_impact = 0.04  # passes the safety gate (8% round trip), but over the broker's own impact limit
     s = await supervisor.scan_cycle()
     assert s["entries"] == 0
     assert await count(db, Position) == 0

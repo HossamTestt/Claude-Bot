@@ -329,3 +329,20 @@ async def test_in_an_allowed_group_only_listed_members_can_act(supervisor):
     solo = TelegramBot("T", {group}, supervisor, transport=httpx.MockTransport(handler))
     assert not solo.authorized(group, boss)  # groups need TELEGRAM_ALLOWED_USER_IDS
     await bot.aclose() if hasattr(bot, "aclose") else None
+
+
+@pytest.mark.asyncio
+async def test_stopbuy_and_blacklist_commands(tg):
+    bot, fake = tg
+    await bot.handle_update(msg(OWNER, "/stopbuy"))
+    assert bot.sup.svc.risk.halted and "/resume" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, "/resume"))
+    assert not bot.sup.svc.risk.halted
+    await bot.handle_update(msg(OWNER, f"/block dev {GOOD} rugger"))
+    assert bot.sup.svc.config.blacklist["devs"] == {GOOD: "rugger"}
+    await bot.handle_update(msg(OWNER, "/blocked"))
+    assert GOOD in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, f"/unblock {GOOD}"))
+    assert bot.sup.svc.config.blacklist["devs"] == {}
+    await bot.handle_update(msg(STRANGER, "/stopbuy"))
+    assert not bot.sup.svc.risk.halted
