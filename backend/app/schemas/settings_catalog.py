@@ -11,12 +11,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from app.schemas.config import FilterRules, TradingConfig
+from app.schemas.config import TradingConfig
 
 
 @dataclass(frozen=True)
 class Setting:
-    key: str  # TradingConfig field, or "filters.<field>"
+    key: str  # TradingConfig field, or a nested one: "filters.<field>", "sources.<source>.<field>"
     en: str
     ar: str
     step: float = 1
@@ -61,6 +61,24 @@ SECTIONS: tuple[Section, ...] = (
         S("safety_min_lp_locked_pct", "Min LP burned/locked", "أقل LP محروق/مقفول", 5, "%", 50, 100, "down"),
         S("safety_max_tax_pct", "Max token tax", "أقصى ضريبة على العملة", 0.5, "%", 0, 10, "up"),
         S("safety_max_round_trip_loss_pct", "Max buy + sell cost", "أقصى تكلفة شراء + بيع", 1, "%", 1, 25, "up"),
+    )),
+    Section("src_pumpfun", "🚀", "Source: Pump.fun launches", "المصدر: عملات Pump.fun الجديدة", (
+        S("sources.pumpfun.enabled", "Buy from this source", "اشتري من المصدر ده"),
+        S("sources.pumpfun.paper", "Paper only (no real money)", "تجريبي بس (من غير فلوس حقيقية)", risk="off"),
+        S("sources.pumpfun.buy_sol", "Buy amount (0 = the general one)", "مبلغ الشراء (0 = المبلغ العام)", 0.01, "SOL", 0, 10, "up"),
+        S("sources.pumpfun.min_liquidity_usd", "Min liquidity (0 = no extra limit)", "أقل سيولة (0 = من غير حد إضافي)", 1000, "$", 0, 5_000_000, "down"),
+        S("sources.pumpfun.min_market_cap_usd", "Min market cap (0 = no extra limit)", "أقل ماركت كاب (0 = من غير حد إضافي)", 1000, "$", 0, 100_000_000, "down"),
+        S("sources.pumpfun.max_market_cap_usd", "Max market cap (0 = no limit)", "أقصى ماركت كاب (0 = من غير حد)", 10_000, "$", 0, 1_000_000_000),
+        S("sources.pumpfun.max_top10_pct", "Max top-10 holders (0 = the safety limit)", "أقصى نسبة لأكبر 10 (0 = حد الأمان)", 1, "%", 0, 100, "up0"),
+    )),
+    Section("src_dex", "🔎", "Source: DEX coins", "المصدر: عملات الـ DEX", (
+        S("sources.dex.enabled", "Buy from this source", "اشتري من المصدر ده"),
+        S("sources.dex.paper", "Paper only (no real money)", "تجريبي بس (من غير فلوس حقيقية)", risk="off"),
+        S("sources.dex.buy_sol", "Buy amount (0 = the general one)", "مبلغ الشراء (0 = المبلغ العام)", 0.01, "SOL", 0, 10, "up"),
+        S("sources.dex.min_liquidity_usd", "Min liquidity (0 = no extra limit)", "أقل سيولة (0 = من غير حد إضافي)", 1000, "$", 0, 5_000_000, "down"),
+        S("sources.dex.min_market_cap_usd", "Min market cap (0 = no extra limit)", "أقل ماركت كاب (0 = من غير حد إضافي)", 1000, "$", 0, 100_000_000, "down"),
+        S("sources.dex.max_market_cap_usd", "Max market cap (0 = no limit)", "أقصى ماركت كاب (0 = من غير حد)", 10_000, "$", 0, 1_000_000_000),
+        S("sources.dex.max_top10_pct", "Max top-10 holders (0 = the safety limit)", "أقصى نسبة لأكبر 10 (0 = حد الأمان)", 1, "%", 0, 100, "up0"),
     )),
     Section("main", "🎛", "Strategy & switches", "الاستراتيجية والتشغيل", (
         S("mode", "Trading mode", "وضع التداول"),
@@ -262,6 +280,7 @@ SECTIONS: tuple[Section, ...] = (
 EXCLUDED: dict[str, str] = {
     "weights": "scoring internals: 11 interdependent numbers, API only",
     "filters": "its fields are listed one by one as filters.*",
+    "sources": "listed one by one as sources.<source>.*",
     "paper_starting_balance_usd": "set by starting a demo",
     "new_pool_dex_ids": "exchange ids, API only",
     "pumpswap_dex_ids": "exchange ids, API only",
@@ -275,7 +294,11 @@ SECTION_OF: dict[str, str] = {s.key: sec.id for sec in SECTIONS for s in sec.set
 
 
 def _field(key: str):  # noqa: ANN202
-    return FilterRules.model_fields[key.split(".", 1)[1]] if key.startswith("filters.") else TradingConfig.model_fields[key]
+    model: Any = TradingConfig
+    *parents, name = key.split(".")
+    for p in parents:
+        model = model.model_fields[p].annotation
+    return model.model_fields[name]
 
 
 def kind(key: str) -> str:
@@ -314,14 +337,18 @@ def tg_limits(key: str) -> tuple[float, float]:
 
 
 def get(cfg: TradingConfig, key: str) -> Any:
-    v = getattr(cfg.filters, key.split(".", 1)[1]) if key.startswith("filters.") else getattr(cfg, key)
+    v: Any = cfg
+    for part in key.split("."):
+        v = getattr(v, part)
     if isinstance(v, list):
         return [str(x) for x in v]
     return str(v) if isinstance(v, StrEnum) else v
 
 
 def patch(key: str, value: Any) -> dict[str, Any]:
-    return {"filters": {key.split(".", 1)[1]: value}} if key.startswith("filters.") else {key: value}
+    for part in reversed(key.split(".")):
+        value = {part: value}
+    return value
 
 
 def is_risky(key: str, old: Any, new: Any) -> bool:

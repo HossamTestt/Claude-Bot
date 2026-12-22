@@ -222,6 +222,7 @@ class Position(Base, TimestampMixin):
     exit_reason: Mapped[str | None] = mapped_column(String(32))
     strategy: Mapped[str] = mapped_column(String(16), default="STANDARD", server_default="STANDARD")
     profile: Mapped[str | None] = mapped_column(String(32))  # SNIPE profile the position was opened under
+    source: Mapped[str | None] = mapped_column(String(16))  # schemas.config.Source
     # a partial take-profit: qty_raw is what is still held; cost_usd / entry_fees_usd stay those of the whole position
     partial_proceeds_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     partial_fees_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
@@ -230,6 +231,15 @@ class Position(Base, TimestampMixin):
     exit_params: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # exit rules fixed at entry (schemas.config.exit_rules)
     entry_liquidity_usd: Mapped[float | None] = mapped_column(Float)  # for liquidity-collapse exits and re-entry checks
     token: Mapped[Token] = relationship(lazy="joined")
+
+
+class TokenClaim(Base):
+    """The source that bought a coin first (engine/sources.py): no other source may buy it again in the same mode."""
+    __tablename__ = "token_claims"
+    token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class SignalOutcome(Base, TimestampMixin):

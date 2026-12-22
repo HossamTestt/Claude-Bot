@@ -63,6 +63,30 @@ describe("Settings", () => {
     await waitFor(() => expect(patches).toEqual([{ settings_mode: "ADVANCED" }, { tp_levels: "50:25" }]));
   });
 
+  it("asks before a source may use real money", async () => {
+    const src = [{ id: "src_dex", title: "Source: DEX coins", settings: [{ ...base, key: "sources.dex.paper", label: "Paper only", kind: "bool" }] }];
+    let paper = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        patches.push(JSON.parse(String(init.body)).values);
+        paper = !paper;
+      }
+      return new Response(JSON.stringify(url.endsWith("schema") ? { sections: src } : { trading: { settings_mode: "BASIC", sources: { dex: { enabled: true, paper } } } }), { status: 200 });
+    }));
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    render(<Settings d={null} onChanged={() => {}} />);
+    const sw = await screen.findByRole("switch", { name: /Paper only/ });
+    fireEvent.click(sw);
+    expect(patches).toEqual([]);
+    fireEvent.click(sw);
+    await waitFor(() => expect(patches).toEqual([{ sources: { dex: { paper: false } } }]));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Paper only/ })).not.toBeChecked());
+    fireEvent.click(screen.getByRole("switch", { name: /Paper only/ })); // back to paper: no question
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(ask).toHaveBeenCalledTimes(2);
+    ask.mockRestore();
+  });
+
   it("helpers", () => {
     expect(toPatch({ "filters.a": 1, "filters.b": 2, c: 3 })).toEqual({ filters: { a: 1, b: 2 }, c: 3 });
     expect(isAllowedPath("config/schema")).toBe(true);

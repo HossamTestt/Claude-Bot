@@ -75,6 +75,37 @@ class BasicMode(StrEnum):
     SCALP = "SCALP"  # pullbacks on established pairs and graduated coins
 
 
+class Source(StrEnum):
+    """What brought a coin to the bot (engine/sources.py)."""
+    PUMPFUN = "pumpfun"  # new launches still on the Pump.fun bonding curve
+    DEX = "dex"  # pools and pairs found by the scanner, graduated coins included
+    MANUAL = "manual"  # bought by hand from Telegram: no settings of its own
+
+
+class SourceRules(BaseModel):
+    """One coin source. Its filters come on top of the strategy's own and of the safety checks: they can only be stricter."""
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    paper: bool = True  # this source never uses real money, whatever the trading mode is
+    buy_sol: float = Field(0, ge=0, le=100)  # 0 = the general buy amount
+    min_liquidity_usd: float = Field(0, ge=0)  # 0 = no extra limit, here and below
+    min_market_cap_usd: float = Field(0, ge=0)
+    max_market_cap_usd: float = Field(0, ge=0)
+    max_top10_pct: float = Field(0, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _caps(self) -> SourceRules:
+        if self.max_market_cap_usd and self.min_market_cap_usd > self.max_market_cap_usd:
+            raise ValueError("the source's min market cap is above its max market cap")
+        return self
+
+
+class SourcesConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pumpfun: SourceRules = Field(default_factory=SourceRules)
+    dex: SourceRules = Field(default_factory=SourceRules)
+
+
 MAX_TP_LEVELS = 6
 
 
@@ -103,6 +134,9 @@ class TradingConfig(BaseModel):
 
     mode: TradingMode = TradingMode.PAPER
     autonomous: bool = True  # False = pipeline analyses but never opens positions
+
+    # --- coin sources: used in Basic and Advanced mode alike ---
+    sources: SourcesConfig = Field(default_factory=SourcesConfig)
 
     # --- Basic mode: the only trading settings used while settings_mode is BASIC (see effective_config) ---
     settings_mode: SettingsMode = SettingsMode.ADVANCED
@@ -367,7 +401,7 @@ OPERATIONAL_KEYS = frozenset({
     "mode", "autonomous", "emergency_action", "min_sol_reserve", "paper_starting_balance_usd", "paper_extra_slippage_bps",
     "network_fee_lamports", "paper_execution_delay_ms", "paper_swap_failure_pct", "scan_interval_seconds", "monitor_interval_seconds",
     "max_candidates_per_scan", "discovery_new_pool_pages", "discovery_queue_max_age_minutes", "discovery_backlog_per_scan",
-    "launch_max_tracked", "stale_data_seconds", "proposal_ttl_seconds",
+    "launch_max_tracked", "stale_data_seconds", "proposal_ttl_seconds", "sources",
 })
 BASIC_KEYS = frozenset({"settings_mode", "basic_mode", "basic_buy_sol", "basic_take_profit_pct", "basic_stop_loss_pct",
                         "basic_max_open_positions"})

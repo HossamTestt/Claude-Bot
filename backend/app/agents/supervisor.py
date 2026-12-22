@@ -43,14 +43,15 @@ from app.engine.presets import load_preset
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
 from app.engine.safety import SafetyResult
 from app.engine.signal_lab import SignalLab
+from app.engine.sources import LABELS, claim, claim_issue, is_held, release, rules_for, source_config, source_issues, source_of
 from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
 from app.engine import market_validation
 from app.integrations.jupiter import LAMPORTS_PER_SOL, SOL_MINT
 from app.integrations.pumpfun import LaunchObservation
-from app.schemas.agents import AnalysisReport, Candidate, FactorScore, MarketData, SecurityReport, Tier, Verdict
-from app.schemas.config import EmergencyAction, SnipeProfile, Strategy, TradingConfig, TradingMode, effective_config, exit_rules, strategy_params
+from app.schemas.agents import AnalysisReport, Candidate, FactorScore, MarketData, RiskDecisionStatus, SecurityReport, Tier, Verdict
+from app.schemas.config import EmergencyAction, SnipeProfile, Source, Strategy, TradingConfig, TradingMode, effective_config, exit_rules, strategy_params
 from app.services import Services
 
 log = logging.getLogger(__name__)
@@ -125,6 +126,7 @@ class Supervisor(BaseAgent):
         self.notifier = None  # e.g. TelegramBot: has .notify(text), must never block or raise
         self._effective: tuple[TradingConfig, TradingConfig] | None = None  # (saved, effective)
         self._entry_reason: dict[str, str] = {}
+        self._buying: set[str] = set()  # coins with a buy running right now
         self.safety_skips: dict[str, list[str]] = {}  # mint -> why the safety gate last refused it
         self.launches = LaunchTracker()
         self._launches_restored = False
@@ -167,8 +169,11 @@ class Supervisor(BaseAgent):
         s = self.svc
         return [s.scout, s.filter, s.analyst, s.executor, s.risk, s.logger, self]
 
-    def execution_broker(self):  # noqa: ANN201
-        """Broker used for NEW entries in the current mode."""
+    def execution_broker(self, source: Source = Source.MANUAL):  # noqa: ANN201
+        """Broker used for NEW entries in the current mode. A source set to paper never gets the live one."""
+        rules = rules_for(self.cfg, source)
+        if rules is not None and rules.paper:
+            return self.svc.paper_broker
         mode = self.cfg.mode
         if mode == TradingMode.LIVE:
             return self.live_broker if self.svc.config.runtime.get("live_authorized") else None
@@ -402,7 +407,7 @@ class Supervisor(BaseAgent):
                                               .distinct().limit(20))).scalars())
                 scalp_targets: dict[str, float] = {}
                 if cfg.scalp_enabled and not snipe:  # SNIPE re-enters through its own short cooldown
-                    mode_val = (self.execution_broker().mode if self.execution_broker() else cfg.mode.value)
+                    mode_val = b.mode if (b := self.execution_broker(Source.DEX)) else cfg.mode.value
                     closed_wins = list((await s.execute(
                         select(Position, Token.mint)
                         .join(Token, Token.id == Position.token_id)
@@ -456,6 +461,11 @@ class Supervisor(BaseAgent):
                     await self.svc.logger.log("INFO", self.name, "market_mood", f"Market mood {before.value} → {now_mood.mood.value}: {now_mood.reason}",
                                               now_mood.to_dict())
             summary = {"candidates": len(cands), "passed": 0, "rejected": 0, "review": 0, "opportunities": 0, "entries": 0}
+            if not cfg.sources.dex.enabled:  # still scanned: the market mood comes from these coins
+                for c in cands:
+                    if c.mint in pinned:
+                        self._pin_note(c.mint, "blocked", "the DEX coins source is switched off")
+                cands = []
             if self.svc.scout.queue is not None and cands:
                 with contextlib.suppress(Exception):
                     await self.svc.scout.queue.mark([c.mint for c in cands], "EVALUATED")
@@ -470,7 +480,7 @@ class Supervisor(BaseAgent):
                         summary[k] += res.get(k, 0)
                 except Exception as e:
                     await self.svc.logger.log("ERROR", self.name, "pipeline_error", f"{c.symbol or c.mint[:8]}: {type(e).__name__}: {e}")
-            if snipe and SnipeProfile.PUMP_FUN_EARLY_LAUNCH in cfg.snipe_profiles and not self._stopping.is_set():
+            if snipe and SnipeProfile.PUMP_FUN_EARLY_LAUNCH in cfg.snipe_profiles and cfg.sources.pumpfun.enabled and not self._stopping.is_set():
                 try:
                     res = await self.launch_cycle()
                     for k in ("passed", "rejected", "opportunities", "entries"):
@@ -692,7 +702,7 @@ class Supervisor(BaseAgent):
         Returns (stage, reason, is_first_trade)."""
         cfg = self.cfg
         now = datetime.now(UTC)
-        broker = self.execution_broker()
+        broker = self.execution_broker(Source.DEX)
         mode = broker.mode if broker else cfg.mode.value
         async with self.svc.db.session() as s:
             rows = (await s.execute(
@@ -864,10 +874,10 @@ class Supervisor(BaseAgent):
                 if traded or pending:
                     t.done = True  # one early-launch trade per token; later trades go through the DEX profiles + re-entry engine
                     return out
-        broker = self.execution_broker()
+        broker = self.execution_broker(Source.PUMPFUN)
         pf, _ = await self._portfolio(broker.mode if broker else cfg.mode.value)
         sp = strategy_params(cfg, Strategy.SNIPE, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
-        size = max(1.0, position_cap_usd(pf, sp, self.cfg) or 0.0)
+        size = max(1.0, position_cap_usd(pf, sp, source_config(cfg, Source.PUMPFUN)) or 0.0)
         issues, summary, c, sec = await self._launch_issues(t, size, roll_snapshot=True)
         if c is None or sec is None:
             out["rejected"] += 1
@@ -952,9 +962,11 @@ class Supervisor(BaseAgent):
             )
 
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
-                                 profile: SnipeProfile | None = None, entry_issues: list[str] | None = None) -> bool:
-        cfg = self.cfg
-        broker = self.execution_broker()
+                                 profile: SnipeProfile | None = None, entry_issues: list[str] | None = None,
+                                 source: Source | None = None) -> bool:
+        source = source or source_of(profile)
+        cfg = source_config(self.cfg, source)
+        broker = self.execution_broker(source)
         mode = broker.mode if broker else cfg.mode.value
         if mode == "PAPER" and self.demo_time_up():
             await self.svc.logger.log("INFO", self.name, "demo_no_entry", f"{c.symbol or c.mint[:8]}: demo time is up, no new entries")
@@ -968,6 +980,14 @@ class Supervisor(BaseAgent):
                 await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": [why]})
             await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: {why}", {"mint": c.mint, "mood": mood.to_dict()})
             return False
+        why_not = source_issues(cfg, source, c.market)
+        since = await self.paper_since() if mode == "PAPER" else None
+        async with self.svc.db.session() as s:
+            taken = await claim_issue(s, token_id, mode, source, since, picked=c.mint in self.pinned_mints())
+        if taken:
+            why_not.append(taken)
+        if why_not:
+            return await self._refuse_entry(opp_id, c, "; ".join(why_not), {"source": source.value})
         pf, _ = await self._portfolio(mode)
         dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg, profile=profile, entry_issues=entry_issues)
         label = c.symbol or c.mint[:8]
@@ -1016,7 +1036,7 @@ class Supervisor(BaseAgent):
 
         async with self.svc.db.session() as s:
             prop = TradeProposal(opportunity_id=opp_id, token_id=token_id, side="BUY", mode=broker.mode, size_usd=dec.size_usd, reason="ENTRY",
-                                 status="PENDING", risk_decision=dec.model_dump(mode="json"))
+                                 status="PENDING", risk_decision={**dec.model_dump(mode="json"), "source": source.value})
             s.add(prop)
             if cfg.mode == TradingMode.APPROVAL:
                 prop.expires_at = datetime.now(UTC) + timedelta(seconds=cfg.proposal_ttl_seconds)
@@ -1046,12 +1066,12 @@ class Supervisor(BaseAgent):
             return None
         return (size_usd / (out / 10 ** int(dec)) / c.market.price_usd - 1) * 100
 
-    async def _safety_pass(self, prop_id: int, c: Candidate, by: str) -> bool:
+    async def _safety_pass(self, prop_id: int, c: Candidate, by: str, source: Source) -> bool:
         """The always-on safety checks (engine/safety.py), with data read now. A failure closes the proposal and is logged."""
         async with self.svc.db.session() as s:
             size = (await s.get(TradeProposal, prop_id)).size_usd or 0.0
         try:
-            res = await self.svc.safety.check(c, size, self.cfg, await self.get_sol_price())
+            res = await self.svc.safety.check(c, size, source_config(self.cfg, source), await self.get_sol_price())
         except Exception as e:  # noqa: BLE001 - no SOL price: nothing can be sized or checked
             res = SafetyResult([f"SOL price unavailable ({type(e).__name__})"])
         if res.ok:
@@ -1072,21 +1092,41 @@ class Supervisor(BaseAgent):
                                   {"mint": c.mint, "reasons": res.issues, "by": by, **res.facts})
         return False
 
-    def _buy_abort(self, mode: str) -> str | None:
+    def _buy_abort(self, mode: str, source: Source) -> str | None:
         """Asked before every buy attempt, so a stop or a mode change also stops the retries."""
         if self.svc.risk.halted:
             return f"halted: {self.svc.risk.halt_reason}"
-        now = self.execution_broker()
+        rules = rules_for(self.cfg, source)
+        if rules is not None and not rules.enabled:
+            return f"source switched off: {LABELS[source]}"
+        now = self.execution_broker(source)
         return None if now is not None and now.mode == mode else "trading mode changed"
 
     async def _execute_entry(self, prop_id: int, c: Candidate, by: str) -> bool:
-        self.safety_skips.pop(c.mint, None)
-        if not self.svc.risk.halted and not await self._safety_pass(prop_id, c, by):
-            return False
+        """One buy per coin at a time: a second one (another source, a manual buy) is refused while the first is running."""
+        busy = c.mint in self._buying
+        if not busy:
+            self._buying.add(c.mint)
+        try:
+            return await self._enter(prop_id, c, by, busy)
+        finally:
+            if not busy:
+                self._buying.discard(c.mint)
+
+    async def _enter(self, prop_id: int, c: Candidate, by: str, busy: bool) -> bool:
+        async with self.svc.db.session() as s:
+            decision = (await s.get(TradeProposal, prop_id)).risk_decision or {}
+        source = Source.MANUAL if decision.get("manual") else Source(decision.get("source") or source_of(decision.get("profile")))
+        if not busy:
+            self.safety_skips.pop(c.mint, None)
+            if not self.svc.risk.halted and not await self._safety_pass(prop_id, c, by, source):
+                return False
         # read after the safety checks: they take seconds, and the mode may have been changed meanwhile
         cfg = self.cfg
-        broker = self.execution_broker()
-        blocked = None
+        broker = self.execution_broker(source)
+        rules = rules_for(cfg, source)
+        since = await self.paper_since()
+        blocked, claimed = None, False
         async with self.svc.db.session() as s:
             prop = await s.get(TradeProposal, prop_id)
             if prop.status != "PENDING":
@@ -1100,6 +1140,15 @@ class Supervisor(BaseAgent):
                 blocked = "trading mode/broker changed since proposal"
             elif tok.decimals is None:
                 blocked = "token decimals unknown"
+            elif rules is not None and not rules.enabled:
+                blocked = f"source switched off: {LABELS[source]}"
+            elif busy:
+                blocked = "another buy of this coin is running"
+            elif await is_held(s, tok.id, prop.mode):
+                blocked = "already holding this token"
+            else:
+                since = since if prop.mode == "PAPER" else None
+                blocked = await claim_issue(s, tok.id, prop.mode, source, since, picked=c.mint in self.pinned_mints())
             if blocked:
                 prop.status, prop.decided_at = "RISK_REJECTED", datetime.now(UTC)
                 if opp is not None and opp.state == State.AWAITING_APPROVAL.value:
@@ -1107,6 +1156,7 @@ class Supervisor(BaseAgent):
                 elif opp is not None and opp.state == State.RISK_APPROVED.value:
                     await lifecycle.transition(s, opp, State.NOT_EXECUTED, "SUPERVISOR", {"reason": blocked})
             else:
+                claimed = await claim(s, tok.id, prop.mode, source, since)  # committed with the approval, before the order
                 prop.status = "APPROVED"
                 prop.decided_at, prop.decided_by = datetime.now(UTC), by
                 if opp is not None:
@@ -1127,12 +1177,14 @@ class Supervisor(BaseAgent):
             order_id, fill = await self.svc.executor.execute(broker, key=f"entry-proposal-{prop_id}", side="BUY", token_id=token_id, mint=mint,
                                                              decimals=decimals, cfg=cfg, sol_price=sol, mid_price=c.market.price_usd,
                                                              size_usd=size, proposal_id=prop_id,
-                                                             abort=lambda: self._buy_abort(broker.mode))
+                                                             abort=lambda: self._buy_abort(broker.mode, source))
         async with self.svc.db.session() as s:
             prop = await s.get(TradeProposal, prop_id)
             opp = await s.get(Opportunity, opp_id) if opp_id else None
             if not fill.ok:
                 prop.status = "FAILED"
+                if claimed and fill.tx_status != "SUBMITTED" and not fill.extra.get("needs_reconcile"):
+                    await release(s, token_id, broker.mode)  # a buy with an unknown outcome keeps its claim
                 if opp is not None:
                     await lifecycle.transition(s, opp, State.EXECUTION_FAILED, "EXECUTOR", {"error": fill.error, "order_id": order_id})
             else:
@@ -1144,7 +1196,7 @@ class Supervisor(BaseAgent):
                                stop_loss_price_usd=fill.fill_price_usd * (1 - rules["stop_loss_pct"] / 100),
                                take_profit_price_usd=fill.fill_price_usd * (1 + rules["target"] / 100) if rules["target"] else None,
                                exit_params=rules, tp_done=0,
-                               strategy=strategy, profile=profile, entry_liquidity_usd=c.market.liquidity_usd)
+                               strategy=strategy, profile=profile, source=source.value, entry_liquidity_usd=c.market.liquidity_usd)
                 s.add(pos)
                 await s.flush()
                 if order_id:
@@ -1664,7 +1716,9 @@ class Supervisor(BaseAgent):
             raise PermissionError(f"preflight failed: {type(e).__name__}") from None
         await self.svc.config.update_trading({"mode": TradingMode.LIVE.value}, actor, allow_live=True)
         await self.svc.config.set_runtime(live_authorized=True)
-        await self.svc.logger.risk_event("LIVE_AUTHORIZED", "CRITICAL", f"LIVE trading authorized by {actor} for wallet {pre['wallet']}", data=pre)
+        real = [LABELS[s] for s in Source if (r := rules_for(self.cfg, s)) and r.enabled and not r.paper]
+        await self.svc.logger.risk_event("LIVE_AUTHORIZED", "CRITICAL", f"LIVE trading authorized by {actor} for wallet {pre['wallet']}. "
+                                         f"Sources that may use real money: {', '.join(real) or 'none (all are set to paper only)'}", data=pre)
         return pre
 
     async def revoke_live(self, actor: str = "USER") -> None:
@@ -1691,6 +1745,7 @@ class Supervisor(BaseAgent):
                 return {"status": "REJECTED"}
             mint = tok.mint
             prop_profile = (prop.risk_decision or {}).get("profile")
+            source = Source((prop.risk_decision or {}).get("source") or source_of(prop_profile))
             prop_token_id = prop.token_id
             chk = await s.get(SecurityCheck, opp.security_check_id) if opp and opp.security_check_id else None
             ana = await s.get(AnalysisResult, opp.analysis_id) if opp and opp.analysis_id else None
@@ -1698,7 +1753,8 @@ class Supervisor(BaseAgent):
         if chk is None or ana is None:
             raise ValueError("analysis unavailable; cannot execute")
         snipe = self.cfg.strategy == Strategy.SNIPE
-        broker = self.execution_broker()
+        cfg = source_config(self.cfg, source)
+        broker = self.execution_broker(source)
         pf, _ = await self._portfolio(broker.mode if broker else "PAPER")
         issues: list[str] | None = None
         c: Candidate | None = None
@@ -1707,7 +1763,7 @@ class Supervisor(BaseAgent):
             if t is None:
                 raise ValueError("launch is no longer tracked; cannot re-check it")
             sp = strategy_params(self.cfg, Strategy.SNIPE, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
-            size = max(1.0, position_cap_usd(pf, sp, self.cfg) or 0.0)  # same size the scan used
+            size = max(1.0, position_cap_usd(pf, sp, cfg) or 0.0)  # same size the scan used
             issues, _summary, c, _sec = await self._launch_issues(t, size)
             if c is None:
                 raise ValueError(f"fresh on-chain data unavailable: {'; '.join(issues[:2])}")
@@ -1733,7 +1789,10 @@ class Supervisor(BaseAgent):
             stage, rmsg, _first = await self._reentry_check(prop_token_id, c, ana.score, ta)
             if stage != ReentryStage.READY:
                 issues.append(f"re-entry {stage.value}: {rmsg}")
-        dec = self.svc.risk.approve_entry(c, sec, ar, pf, self.cfg, profile=profile, entry_issues=issues)
+        dec = self.svc.risk.approve_entry(c, sec, ar, pf, cfg, profile=profile, entry_issues=issues)
+        own = source_issues(cfg, source, c.market)
+        if own:
+            dec = dec.model_copy(update={"status": RiskDecisionStatus.REJECTED, "reasons": [*dec.reasons, *own]})
         if dec.status.value != "APPROVED":
             async with self.svc.db.session() as s:
                 prop = await s.get(TradeProposal, prop_id)

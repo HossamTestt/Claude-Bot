@@ -8,7 +8,7 @@ import { Panel } from "./ui";
 
 /** One setting as served by GET /config/schema (backend/app/schemas/settings_catalog.py, shared with the Telegram bot). */
 export interface SettingDef {
-  key: string; // "field" or "filters.field"
+  key: string; // "field", or nested: "filters.field", "sources.dex.field"
   label: string;
   kind: "int" | "float" | "bool" | "choice" | "multi" | "text";
   unit: string;
@@ -24,6 +24,8 @@ type Cfg = Record<string, unknown>;
 
 const LIVE = "live";
 const PRESETS = "presets";
+const REAL_MONEY = "Let this source buy with real money? It does so only while live trading is authorized.";
+const isRealMoney = (key: string, on: unknown) => key.startsWith("sources.") && key.endsWith(".paper") && Boolean(on);
 const PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS";
 
 const CHOICE_LABELS: Record<string, string> = {
@@ -51,11 +53,20 @@ export function readSetting(cfg: Cfg, key: string): unknown {
 export function toPatch(values: Record<string, unknown>): Cfg {
   const out: Cfg = {};
   for (const [key, v] of Object.entries(values)) {
-    const [a, b] = key.split(".");
-    if (b) out[a] = { ...(out[a] as Cfg | undefined), [b]: v };
-    else out[a] = v;
+    const parts = key.split(".");
+    const name = parts.pop()!;
+    let o = out;
+    for (const p of parts) o = (o[p] ??= {}) as Cfg;
+    o[name] = v;
   }
   return out;
+}
+
+const SOURCE_NAMES: Record<string, string> = { pumpfun: "Pump.fun launches", dex: "DEX coins" };
+
+function realSources(cfg: Cfg): string {
+  return Object.entries((cfg.sources ?? {}) as Record<string, Cfg>)
+    .filter(([, r]) => r.enabled && !r.paper).map(([k]) => SOURCE_NAMES[k] ?? k).join(", ");
 }
 
 export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () => void }) {
@@ -142,7 +153,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
         <label key={f.key} className="flex cursor-pointer items-center justify-between gap-6 py-3 text-[15px] text-bone">
           <span>{f.label}</span>
           <input type="checkbox" role="switch" checked={Boolean(v)} disabled={busy} className="peer sr-only"
-            onChange={() => patch({ [f.key]: !v }, `${f.label}: ${v ? "off" : "on"}`)} />
+            onChange={() => (!isRealMoney(f.key, v) || confirm(REAL_MONEY)) && patch({ [f.key]: !v }, `${f.label}: ${v ? "off" : "on"}`)} />
           <span aria-hidden className={`flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-neon ${v ? "bg-neon" : "bg-ink-700"}`}>
             <span className={`h-5 w-5 rounded-full transition-transform ${v ? "translate-x-5 bg-ink-950" : "bg-muted"}`} />
           </span>
@@ -188,9 +199,9 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
   const q = query.trim().toLowerCase();
   const basic = cfg.settings_mode === "BASIC";
   const mode = defs.get("mode");
-  // Basic mode: only its own few settings (and paper / approval) do anything, so only they are shown
+  // Basic mode: only its own few settings, the coin sources and paper / approval do anything, so only they are shown
   const visible = basic
-    ? sections.filter((s) => s.id === "basic").map((s) => ({ ...s, settings: mode ? [...s.settings, mode] : s.settings }))
+    ? sections.filter((s) => s.id === "basic" || s.id.startsWith("src_")).map((s) => (s.id === "basic" && mode ? { ...s, settings: [...s.settings, mode] } : s))
     : sections;
   const current = visible.some((s) => s.id === open) || open === LIVE || open === PRESETS ? open : visible[0]?.id;
   const shown = q
@@ -223,7 +234,8 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
       <div className="flex min-w-0 flex-col gap-5">
         {shown.map((s) => (
           <Panel key={s.id} title={s.title}>
-            {basic && <p className="mb-2 max-w-[640px] text-[14px] text-muted">The safety checks always run, with their default limits. Your Advanced settings are kept and come back when you switch.</p>}
+            {s.id.startsWith("src_") && <p className="mb-2 max-w-[640px] text-[14px] text-muted">These limits come on top of the safety checks and the strategy filters: they can only be stricter. A coin bought by one source is never bought by another.</p>}
+            {basic && s.id === "basic" && <p className="mb-2 max-w-[640px] text-[14px] text-muted">The safety checks always run, with their default limits. Your Advanced settings are kept and come back when you switch.</p>}
             <div className="max-w-[640px] divide-y divide-line">{s.settings.map(field)}</div>
           </Panel>
         ))}
@@ -238,6 +250,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
         {!q && current === LIVE && (
           <Panel title="Live trading (real money)">
             <div className="max-w-[70ch] space-y-3 text-[15px] text-muted">
+              <p>Every coin source stays on paper until you switch off “Paper only” in its settings. Sources that may use real money now: <span className="text-bone">{realSources(cfg) || "none"}</span>.</p>
               {!st?.live_trading_enabled_env ? (
                 <p>Live trading is turned off on the server (LIVE_TRADING_ENABLED=false) and cannot be turned on from this page. CONFIGURATION.md explains how, under “Enabling live trading safely”.</p>
               ) : st.live_authorized ? (

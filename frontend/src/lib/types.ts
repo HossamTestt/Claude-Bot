@@ -145,6 +145,7 @@ export interface PositionRow {
   strategy?: string | null;
   profile?: string | null;
   partial_at?: string | null;
+  source?: string | null;
   tp_done?: number;
   tp_levels?: [number, number][]; // [gain %, share of the position to sell %]
   partial_proceeds_usd?: number;

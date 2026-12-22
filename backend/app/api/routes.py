@@ -192,7 +192,7 @@ def _pos(p: Position) -> dict[str, Any]:
         "trailing_active": p.trailing_active, "trailing_stop_price_usd": p.trailing_stop_price_usd, "high_water_price_usd": p.high_water_price_usd,
         "opened_at": iso(p.created_at), "closed_at": iso(p.closed_at), "exit_price_usd": p.exit_price_usd, "exit_reason": p.exit_reason,
         "realized_pnl_usd": p.realized_pnl_usd, "fees_usd": (p.entry_fees_usd or 0) + (p.exit_fees_usd or 0),
-        "strategy": p.strategy, "profile": p.profile, "partial_at": iso(p.partial_at), "tp_done": p.tp_done or 0, "tp_levels": (p.exit_params or {}).get("tp_levels") or [], "partial_proceeds_usd": p.partial_proceeds_usd or 0.0,
+        "strategy": p.strategy, "profile": p.profile, "source": p.source, "partial_at": iso(p.partial_at), "tp_done": p.tp_done or 0, "tp_levels": (p.exit_params or {}).get("tp_levels") or [], "partial_proceeds_usd": p.partial_proceeds_usd or 0.0,
     }
 
 

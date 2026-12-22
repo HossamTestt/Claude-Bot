@@ -77,6 +77,26 @@ the pool's liquidity, or the maximum hold time.
 
 Exits are fixed when a trade opens: changing settings, mode or preset never moves the stop or target of an open trade.
 
+## Coin sources
+
+Each source has its own section in Settings, in Basic and Advanced mode: `sources.pumpfun` (new launches on the Pump.fun
+curve) and `sources.dex` (pools and coins found by the scanner, graduated ones included).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | on | Buy from this source |
+| `paper` | on | This source only trades on paper, even while LIVE is authorized. Switch it off to let it use real money |
+| `buy_sol` | 0 | Its own buy amount (0 = the general one) |
+| `min_liquidity_usd`, `min_market_cap_usd`, `max_market_cap_usd` | 0 | Extra limits (0 = none) |
+| `max_top10_pct` | 0 | Stricter top-10 holders limit (0 = `safety_max_top10_pct`) |
+
+Extra limits come on top of the strategy filters and the safety checks, so they can only be stricter.
+
+**One source per coin.** The first source to buy a coin owns it, and no other source buys it again, even after it is sold.
+So a coin sniped on the Pump.fun curve is not traded again after it graduates. Paper and real trades are counted
+separately, and a new paper account (a new demo) starts clean. A manual Telegram buy is your own decision: it is not
+blocked by this rule, but sources leave a coin alone that you bought first, unless you pin it with `/scalp`.
+
 ## Presets
 
 Save the current settings under a name and load them later: dashboard Settings > **My presets**, or Telegram `/presets` and

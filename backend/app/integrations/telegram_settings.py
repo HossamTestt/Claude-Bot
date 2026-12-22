@@ -119,7 +119,7 @@ class SettingsMenu:
             rows = [[(f"{s.ar}: {fmt(s.key, cat.get(c, s.key))}", f"ss:{s.key}")] for s in cat.SECTION_BY_ID["basic"].settings]
             return (f"✨ <b>الوضع البسيط</b> · {_e(fmt('mode', str(c.mode)))}\nفحوصات الأمان شغالة دايمًا بقيمها الافتراضية.\n"
                     "التغييرات بتتطبق على الصفقات الجديدة بس.",
-                    [*rows, [("وضع التداول", "ss:mode"), ("📦 إعداداتي", "presets")], [("🏠 القائمة", "home")]])
+                    [*rows, *[[(f"{s.icon} {s.ar}", f"sc:{s.id}")] for s in cat.SECTIONS if s.id.startswith("src_")], [("وضع التداول", "ss:mode"), ("📦 إعداداتي", "presets")], [("🏠 القائمة", "home")]])
         text = (f"⚙️ <b>الإعدادات</b>\nالوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · الاستراتيجية: <b>{_e(fmt('strategy', str(c.strategy)))}</b>\n"
                 f"الصفقة: {fmt('snipe_position_pct', c.snipe_position_pct)} من الرصيد، بحد أقصى {fmt('snipe_max_position_usd', c.snipe_max_position_usd)}\n"
                 f"الربح +{c.snipe_take_profit_pct:g}% · الوقف -{c.snipe_stop_loss_pct:g}% · المدة {c.snipe_max_hold_minutes:g} د\n\n"
@@ -196,7 +196,7 @@ class SettingsMenu:
         if keys == ("mode",):
             await sup.set_mode(TradingMode(value), actor="TELEGRAM")
             return
-        if sup.saved_cfg.settings_mode == SettingsMode.BASIC and not set(keys) <= BASIC_KEYS | OPERATIONAL_KEYS:
+        if sup.saved_cfg.settings_mode == SettingsMode.BASIC and not {k.split(".")[0] for k in keys} <= BASIC_KEYS | OPERATIONAL_KEYS:
             raise ValueError("انت في الوضع البسيط، والإعداد ده بيشتغل في المتقدم بس. غيّر الوضع من /settings")
         values: dict[str, Any] = {}
         for k in keys:

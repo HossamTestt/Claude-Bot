@@ -4,11 +4,12 @@ from __future__ import annotations
 import pytest
 
 from app.schemas import settings_catalog as cat
-from app.schemas.config import FilterRules, TradingConfig
+from app.schemas.config import FilterRules, SourceRules, SourcesConfig, TradingConfig
 
 
 def test_every_config_field_is_listed_or_excluded_once():
     fields = set(TradingConfig.model_fields) | {f"filters.{f}" for f in FilterRules.model_fields}
+    fields |= {f"sources.{s}.{f}" for s in SourcesConfig.model_fields for f in SourceRules.model_fields}
     keys = [s.key for sec in cat.SECTIONS for s in sec.settings]
     assert len(keys) == len(set(keys)), "a setting is listed twice"
     assert fields - set(keys) - set(cat.EXCLUDED) == set(), "new field: add it to SECTIONS or EXCLUDED"
@@ -44,4 +45,6 @@ def test_risky_changes():
     assert cat.is_risky("mood_gate_enabled", True, False) and not cat.is_risky("mood_gate_enabled", False, True)
     assert cat.is_risky("autonomous", False, True)
     assert cat.is_risky("daily_loss_limit_sol", 1, 0) and not cat.is_risky("daily_loss_limit_sol", 0, 1)  # 0 switches the limit off
+    assert cat.is_risky("sources.dex.paper", True, False) and not cat.is_risky("sources.dex.paper", False, True)
+    assert cat.patch("sources.dex.paper", False) == {"sources": {"dex": {"paper": False}}}
     assert cat.patch("filters.min_liquidity_usd", 5) == {"filters": {"min_liquidity_usd": 5}}
