@@ -11,7 +11,7 @@ COPY alembic ./alembic
 COPY app ./app
 COPY scripts ./scripts
 
-RUN useradd --create-home --uid 10001 bot && chown -R bot /app
+RUN useradd --create-home --uid 10001 bot && mkdir -p /data && chown -R bot /app /data
 USER bot
 
 EXPOSE 8000

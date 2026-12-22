@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Dashboard } from "@/lib/types";
+import { Presets } from "./Presets";
 import { Panel } from "./ui";
 
 /** One setting as served by GET /config/schema (backend/app/schemas/settings_catalog.py, shared with the Telegram bot). */
@@ -22,6 +23,7 @@ export interface SettingSection { id: string; title: string; settings: SettingDe
 type Cfg = Record<string, unknown>;
 
 const LIVE = "live";
+const PRESETS = "presets";
 const PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS";
 
 const CHOICE_LABELS: Record<string, string> = {
@@ -190,7 +192,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
   const visible = basic
     ? sections.filter((s) => s.id === "basic").map((s) => ({ ...s, settings: mode ? [...s.settings, mode] : s.settings }))
     : sections;
-  const current = visible.some((s) => s.id === open) || open === LIVE ? open : visible[0]?.id;
+  const current = visible.some((s) => s.id === open) || open === LIVE || open === PRESETS ? open : visible[0]?.id;
   const shown = q
     ? visible.map((s) => ({ ...s, settings: s.settings.filter((f) => f.label.toLowerCase().includes(q)) })).filter((s) => s.settings.length > 0)
     : visible.filter((s) => s.id === current);
@@ -211,6 +213,8 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
               </button>
             );
           })}
+          <button type="button" aria-current={!q && current === PRESETS ? "true" : undefined} className={`${nav(!q && current === PRESETS)} shrink-0`}
+            onClick={() => { setOpen(PRESETS); setQuery(""); }}>My presets</button>
           <button type="button" aria-current={!q && current === LIVE ? "true" : undefined} className={`${nav(!q && current === LIVE)} shrink-0`}
             onClick={() => { setOpen(LIVE); setQuery(""); }}>Live trading (real money)</button>
         </nav>
@@ -224,6 +228,13 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
           </Panel>
         ))}
         {q && shown.length === 0 && <p className="text-[15px] text-muted">No setting matches “{query}”. Try a shorter word, such as “stop” or “size”.</p>}
+        {!q && current === PRESETS && (
+          <Presets onLoaded={() => {
+            setDraft({});
+            api<{ trading: Cfg }>("config").then((c) => setCfg(c.trading)).catch((e) => setMsg({ ok: false, text: e.message }));
+            onChanged();
+          }} />
+        )}
         {!q && current === LIVE && (
           <Panel title="Live trading (real money)">
             <div className="max-w-[70ch] space-y-3 text-[15px] text-muted">

@@ -10,6 +10,8 @@ const ALLOWED: RegExp[] = [
   /^integrations$/,
   /^config$/,
   /^config\/schema$/,
+  /^presets$/,
+  /^presets\/(save|load|rename|delete)$/,
   /^opportunities\/\d+\/timeline$/,
   /^tokens\/[A-Za-z0-9]+\/technicals$/,
   /^control\/(kill-switch|stop-buying|resume|mode|scan-now|scan-pause|scan-start|live\/authorize|live\/revoke)$/,

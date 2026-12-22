@@ -77,6 +77,21 @@ the pool's liquidity, or the maximum hold time.
 
 Exits are fixed when a trade opens: changing settings, mode or preset never moves the stop or target of an open trade.
 
+## Presets
+
+Save the current settings under a name and load them later: dashboard Settings > **My presets**, or Telegram `/presets` and
+`/preset save|load|rename|delete <name>`. `start-bot.ps1` asks which one to run with; Enter keeps the current settings.
+
+They live in `backend/presets.json` (`PRESETS_FILE` changes the path), which you can edit by hand:
+
+```json
+{"presets": {"my-scalp": {"values": {"settings_mode": "BASIC", "basic_mode": "SCALP", "basic_buy_sol": 0.1}}}}
+```
+
+A setting you leave out uses its default. A preset with an unknown setting or a value out of range is refused with the
+reason, and nothing changes. Loading always switches to PAPER; LIVE still needs its authorization phrase. The trading mode,
+paper balance and blacklist are not part of a preset.
+
 ## Trading settings
 
 | Setting | Default | Meaning |

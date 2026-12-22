@@ -39,6 +39,7 @@ from app.engine.launch import LaunchTracker, TrackedLaunch, curve_issues, evalua
 from app.engine.lifecycle import State
 from app.engine.mood import MarketMood, Mood
 from app.engine.portfolio import metrics_from_closed, open_pnl, paper_account, portfolio_state, position_value
+from app.engine.presets import load_preset
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
 from app.engine.safety import SafetyResult
 from app.engine.signal_lab import SignalLab
@@ -1599,6 +1600,12 @@ class Supervisor(BaseAgent):
                 if await self.close_position(pid, "EMERGENCY"):
                     closed += 1
         return {"halted": True, "reason": reason, "closed_positions": closed}
+
+    async def load_preset(self, name: str, actor: str = "USER") -> TradingConfig:
+        """Load one of the user's presets (engine/presets.py). Open trades keep the exits they were opened with."""
+        cfg = await load_preset(self.svc.config, self.svc.presets, name, actor)
+        await self.svc.logger.log("WARNING", self.name, "preset_loaded", f"Preset {name} loaded by {actor} (PAPER)", {"preset": name})
+        return cfg
 
     async def stop_buying(self, actor: str = "USER") -> dict[str, Any]:
         """Stop every new buy at once, whatever the source. Open positions stay open and keep their exits."""

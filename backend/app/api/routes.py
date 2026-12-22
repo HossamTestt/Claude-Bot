@@ -429,6 +429,38 @@ async def apply_preset(req: Request, preset_id: str) -> dict[str, Any]:
     return {"trading": cfg.model_dump(mode="json")}
 
 
+class PresetBody(BaseModel):
+    name: str = Field(..., max_length=60)
+    to: str = Field("", max_length=60)  # rename
+    overwrite: bool = False  # save
+
+
+@router.get("/presets")
+async def user_presets(req: Request) -> dict[str, Any]:
+    svc = sup(req).svc
+    try:
+        return {"presets": svc.presets.list(), "last_loaded": svc.config.runtime.get("last_user_preset"), "error": None}
+    except ValueError as e:  # the file itself is broken: say why instead of showing an empty list
+        return {"presets": [], "last_loaded": None, "error": str(e)}
+
+
+@router.post("/presets/{action}", dependencies=control)
+async def change_presets(req: Request, action: Literal["save", "load", "rename", "delete"], body: PresetBody) -> dict[str, Any]:
+    s_ = sup(req)
+    try:
+        if action == "load":
+            await s_.load_preset(body.name, "api_user")
+        elif action == "save":
+            s_.svc.presets.save(body.name, s_.saved_cfg, body.overwrite)
+        elif action == "rename":
+            s_.svc.presets.rename(body.name, body.to)
+        else:
+            s_.svc.presets.delete(body.name)
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e)) from None
+    return await user_presets(req)
+
+
 @router.patch("/config", dependencies=control)
 async def patch_config(req: Request, body: ConfigUpdate) -> dict[str, Any]:
     s_ = sup(req)

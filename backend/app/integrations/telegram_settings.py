@@ -119,14 +119,14 @@ class SettingsMenu:
             rows = [[(f"{s.ar}: {fmt(s.key, cat.get(c, s.key))}", f"ss:{s.key}")] for s in cat.SECTION_BY_ID["basic"].settings]
             return (f"✨ <b>الوضع البسيط</b> · {_e(fmt('mode', str(c.mode)))}\nفحوصات الأمان شغالة دايمًا بقيمها الافتراضية.\n"
                     "التغييرات بتتطبق على الصفقات الجديدة بس.",
-                    [*rows, [("وضع التداول", "ss:mode")], [("🏠 القائمة", "home")]])
+                    [*rows, [("وضع التداول", "ss:mode"), ("📦 إعداداتي", "presets")], [("🏠 القائمة", "home")]])
         text = (f"⚙️ <b>الإعدادات</b>\nالوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · الاستراتيجية: <b>{_e(fmt('strategy', str(c.strategy)))}</b>\n"
                 f"الصفقة: {fmt('snipe_position_pct', c.snipe_position_pct)} من الرصيد، بحد أقصى {fmt('snipe_max_position_usd', c.snipe_max_position_usd)}\n"
                 f"الربح +{c.snipe_take_profit_pct:g}% · الوقف -{c.snipe_stop_loss_pct:g}% · المدة {c.snipe_max_hold_minutes:g} د\n\n"
                 "اختار قسم. التغييرات بتتطبق على الصفقات الجديدة، وLIVE مش بيتفعّل من هنا.")
         btns = [(f"{s.icon} {s.ar}", f"sc:{s.id}") for s in cat.SECTIONS]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
-        kb.append([("📦 إعدادات جاهزة", "sr"), ("🏠 القائمة", "home")])
+        kb.append([("📦 إعدادات جاهزة", "sr"), ("💾 إعداداتي", "presets"), ("🏠 القائمة", "home")])
         return text, kb
 
     def section_screen(self, sid: str, page: int = 0) -> tuple[str, Keyboard]:

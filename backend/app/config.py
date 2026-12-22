@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     chain_resolver_rps: float = 2.0  # getTransaction calls per second used to read discovered events
     discovery_alert_after_seconds: int = 120  # a WebSocket source down this long raises an alert
 
+    presets_file: str = "presets.json"  # your named presets (engine/presets.py), relative to the backend folder
+
     # --- live trading gates ---
     live_trading_enabled: bool = False
     wallet_keypair_path: str = ""

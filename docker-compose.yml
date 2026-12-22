@@ -25,13 +25,15 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://grokbot:${POSTGRES_PASSWORD}@db:5432/grokbot
       CORS_ORIGINS: http://localhost:3000
+      PRESETS_FILE: /data/presets.json
     depends_on:
       db:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - botdata:/data  # your presets
     # Live trading only: mount the dedicated wallet read-only and set WALLET_KEYPAIR_PATH=/run/secrets/wallet.json
-    # volumes:
     #   - ./secrets/trading-wallet.json:/run/secrets/wallet.json:ro
     stop_grace_period: 30s
 
@@ -50,3 +52,4 @@ services:
 
 volumes:
   pgdata:
+  botdata:

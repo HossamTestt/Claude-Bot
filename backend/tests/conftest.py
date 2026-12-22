@@ -350,7 +350,8 @@ def market() -> FakeMarket:
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(_env_file=None, database_url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}", api_key=API_KEY, log_json=False,
-                    supervisor_autostart=False, solana_rpc_urls="https://rpc1.test,https://rpc2.test", live_trading_enabled=False)
+                    supervisor_autostart=False, solana_rpc_urls="https://rpc1.test,https://rpc2.test", live_trading_enabled=False,
+                    presets_file=str(tmp_path / "presets.json"))
 
 
 @pytest_asyncio.fixture

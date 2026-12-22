@@ -54,6 +54,8 @@ COMMANDS = [
     ("settings", "كل الإعدادات (نفس الداشبورد)"),
     ("proposals", "صفقات مستنية موافقتك"),
     ("newpool", "شراء الـ pools الجديدة: /newpool on أو off"),
+    ("presets", "إعداداتك المحفوظة: حمّل واحدة"),
+    ("preset", "احفظ أو غيّر: /preset save my-scalp"),
     ("set", "غيّر إعداد: /set amount 20"),
     ("scalp", "اسكالب عملة بعينها: /scalp العنوان"),
     ("unscalp", "شيل عملة من الاسكالب: /unscalp العنوان"),
@@ -307,6 +309,7 @@ class TelegramBot(SettingsMenu):
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume, "stopbuy": self.cmd_stopbuy,
+            "presets": self.cmd_presets, "preset": self.cmd_preset, "pl": self.cmd_preset_button,
             "block": self.cmd_block, "unblock": self.cmd_unblock, "blocked": self.cmd_blocked,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
             "newpool": self.cmd_newpool, "proposals": self.cmd_proposals, "prop": self.cmd_decide, "signals": self.cmd_signals,
@@ -583,6 +586,48 @@ class TelegramBot(SettingsMenu):
         lines = [f"<b>{name}</b> ({len(bl[k])})\n" + "\n".join(f"<code>{_e(a)}</code> {_e(n)}" for a, n in list(bl[k].items())[-20:])
                  for k, name in (("tokens", "عملات"), ("devs", "مطوّرين")) if bl[k]]
         await self.send(chat_id, "⛔ المحظورين\n" + "\n".join(lines) if lines else "مفيش حاجة محظورة.", self.menu_keyboard())
+
+    async def cmd_presets(self, chat_id: int, _: list[str]) -> None:
+        rows = self.sup.svc.presets.list()
+        last = self.sup.svc.config.runtime.get("last_user_preset")
+        if not rows:
+            await self.send(chat_id, "مفيش إعدادات محفوظة. احفظ الحالية كده: /preset save my-scalp", self.menu_keyboard())
+            return
+        lines = [f"• <b>{_e(r['name'])}</b>{' (آخر واحدة اتحملت)' if r['name'] == last else ''}" + (f"\n  ⚠️ {_e(r['error'][:200])}" if r["error"] else "")
+                 for r in rows]
+        kb = [[(f"📦 حمّل {r['name']}", f"pl:{r['name']}")] for r in rows if not r["error"]]
+        await self.send(chat_id, "📦 <b>إعداداتك المحفوظة</b>\n" + "\n".join(lines) + "\n\nالتحميل بيغيّر كل الإعدادات وبيرجّع الوضع PAPER.",
+                        [*kb[:20], [("🏠 القائمة", "menu")]])
+
+    async def cmd_preset_button(self, chat_id: int, args: list[str]) -> None:
+        if args[1:] == ["yes"]:
+            await self._load_preset(chat_id, args[0])
+        elif args:
+            self.sup.svc.presets.get(args[0])  # refuse a bad one before asking
+            await self.send(chat_id, f"تحميل <b>{_e(args[0])}</b> هيبدّل كل إعداداتك الحالية ويرجّع الوضع PAPER. متأكد؟",
+                            [[("✅ حمّل", f"pl:{args[0]}:yes"), ("❌ إلغاء", "menu")]])
+
+    async def _load_preset(self, chat_id: int, name: str) -> None:
+        await self.sup.load_preset(name, "TELEGRAM")
+        await self.send(chat_id, f"✅ اتحملت <b>{_e(name)}</b> في وضع PAPER. الصفقات المفتوحة بتكمّل بقواعدها.", self.menu_keyboard())
+
+    async def cmd_preset(self, chat_id: int, args: list[str]) -> None:
+        store, act, rest = self.sup.svc.presets, (args[0].lower() if args else ""), args[1:]
+        if act == "save" and rest:
+            store.save(rest[0], self.sup.saved_cfg, overwrite=rest[1:] == ["replace"])
+            txt = f"✅ اتحفظت الإعدادات الحالية باسم {rest[0]}."
+        elif act == "load" and rest:
+            await self.cmd_preset_button(chat_id, rest[:1])
+            return
+        elif act == "rename" and len(rest) == 2:
+            store.rename(*rest)
+            txt = f"✅ {rest[0]} بقى اسمها {rest[1]}."
+        elif act == "delete" and rest:
+            store.delete(rest[0])
+            txt = f"🗑 اتمسحت {rest[0]}."
+        else:
+            raise ValueError("الصيغة: /preset save الاسم · /preset save الاسم replace · /preset load الاسم · /preset rename القديم الجديد · /preset delete الاسم")
+        await self.send(chat_id, _e(txt), self.menu_keyboard())
 
     async def cmd_resume(self, chat_id: int, _: list[str]) -> None:
         await self.sup.resume(actor="TELEGRAM")

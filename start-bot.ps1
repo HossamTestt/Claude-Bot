@@ -22,6 +22,9 @@ Write-Host "Applying database migrations..."
 Push-Location $backend
 & $alembic upgrade head
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "alembic upgrade failed" }
+# Which preset to run with (your presets are in backend\presets.json). Enter keeps the current settings.
+& $python -m app.engine.presets
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "the preset could not be loaded (reason above); nothing was changed" }
 Pop-Location
 
 # Always rebuild: `npm start` serves the last build, so without this every dashboard change stays invisible.

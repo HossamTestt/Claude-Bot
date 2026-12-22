@@ -15,6 +15,7 @@ from app.db.session import Database
 from app.engine.brokers import PaperBroker
 from app.engine.config_store import ConfigStore
 from app.engine.funds import FundsManager
+from app.engine.presets import PresetFile
 from app.engine.safety import SafetyGate
 from app.integrations.dexscreener import DexScreenerClient
 from app.integrations.geckoterminal import GeckoTerminalClient
@@ -56,6 +57,7 @@ class Services:
     chain_logs: LogsSubscriber | None = None
 
     def __post_init__(self) -> None:
+        self.presets = PresetFile(self.settings.presets_file)
         self.safety = SafetyGate(self)  # every buy goes through it (Supervisor._execute_entry)
 
     async def aclose(self) -> None:

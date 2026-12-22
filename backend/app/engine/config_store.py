@@ -153,7 +153,15 @@ class ConfigStore:
         if not allow_live and patch.get("mode") == TradingMode.LIVE.value:
             raise ValueError("LIVE mode can only be enabled through the live-authorization endpoint")
         merged = deep_merge(self.trading.model_dump(mode="json"), patch)
-        new = TradingConfig.model_validate(merged)  # raises ValidationError on bad input
+        return await self._save(TradingConfig.model_validate(merged), by)  # raises ValidationError on bad input
+
+    async def replace_trading(self, new: TradingConfig, by: str) -> TradingConfig:
+        """Replace every trading setting at once (a preset). Never LIVE."""
+        if new.mode == TradingMode.LIVE:
+            raise ValueError("LIVE mode can only be enabled through the live-authorization endpoint")
+        return await self._save(new, by)
+
+    async def _save(self, new: TradingConfig, by: str) -> TradingConfig:
         by = by[:32]  # ConfigEntry.updated_by is String(32): Postgres rejects longer values (SQLite ignores the length)
         async with self.db.session() as s:
             row = await s.get(ConfigEntry, TRADING_KEY)
