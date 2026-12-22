@@ -104,7 +104,7 @@ def test_flat_trade_is_left_early_but_a_winner_is_not():
 
 def test_everything_stays_off_by_default():
     u = RiskManager.evaluate_position(view(), 107, TradingConfig(strategy="SNIPE"), NOW + timedelta(minutes=7))
-    assert (u.exit_reason, u.partial, u.stop_loss_price) == (None, False, 90)
+    assert (u.exit_reason, u.sell_share, u.stop_loss_price) == (None, 0, 90)
 
 
 @pytest.mark.asyncio

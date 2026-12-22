@@ -47,6 +47,36 @@ Blacklist (shared by everything): Telegram `/block token <address>`, `/block dev
 Stop buying: Telegram `/stopbuy` or **Stop buying** on the dashboard stops all new buys at once and keeps managing open
 trades. `/kill` also runs `emergency_action`. `/resume` undoes both.
 
+## Basic and Advanced
+
+`settings_mode` picks which settings the bot trades with. Your Advanced values are kept while Basic is on. Change it in the
+dashboard's Settings page or Telegram `/settings`.
+
+**Basic** has five settings. Everything else, safety limits included, uses the built-in defaults.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `basic_mode` | SNIPE | `SNIPE` new launches and new pools, `TRADE` the Standard strategy, `SCALP` pullbacks on older pairs and graduated coins |
+| `basic_buy_sol` | 0.05 | SOL per buy. Less is bought when the pool is small (`max_pool_share_pct`) or the cash runs out |
+| `basic_take_profit_pct` | 25 | Sell everything at this gain |
+| `basic_stop_loss_pct` | 12 | Sell everything at this loss |
+| `basic_max_open_positions` | 2 | Trades open at once |
+
+A trade can also close on its trailing stop (it starts at 80% of the take-profit, and at +8% at the earliest), a collapse of
+the pool's liquidity, or the maximum hold time.
+
+**Advanced** uses every setting below, plus these for both strategies:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `buy_amount_sol` | 0 | Fixed SOL per buy, replacing the % and $ sizes (0 = use those) |
+| `max_total_exposure_sol` | 0 | Max SOL in open trades together (0 = off) |
+| `daily_loss_limit_sol` | 0 | Today's trading loss, closed and open, that stops all buying until `/resume` (0 = off) |
+| `tp_levels` | empty | Several take-profits, as `gain:share` of the original position. `50:25, 100:50` sells 25% at +50% and 50% at +100%; the rest rides the trailing stop. Replaces the single take-profit. After the first sale the stop moves to the entry price |
+| `buy_retries` | 1 | Extra buy attempts, only when the last one provably did not go through |
+
+Exits are fixed when a trade opens: changing settings, mode or preset never moves the stop or target of an open trade.
+
 ## Trading settings
 
 | Setting | Default | Meaning |

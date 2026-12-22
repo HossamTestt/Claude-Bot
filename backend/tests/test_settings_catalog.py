@@ -22,12 +22,14 @@ def test_setting_is_well_formed(key):
     if k in ("int", "float"):
         lo, hi = cat.tg_limits(key)
         assert lo < hi and s.step > 0 and lo <= default <= hi
-        assert s.risk in ("", "up", "down")
+        assert s.risk in ("", "up", "down", "up0") and (s.risk != "up0" or lo == 0)
         for v in (lo, hi):  # the ends of the Telegram range are valid on their own (cross-field rules are separate)
             f = cat.bounds(key)
             assert f.get("ge", v) <= v <= f.get("le", v) and v > f.get("gt", v - 1) and v < f.get("lt", v + 1)
     elif k == "bool":
         assert s.risk in ("", "on", "off")
+    elif k == "text":
+        assert key == "tp_levels"  # Telegram and the dashboard explain its format: a new text setting needs its own
     else:
         assert len(cat.choices(key)) >= 2
 
@@ -41,4 +43,5 @@ def test_risky_changes():
     assert cat.is_risky("new_pool_min_lp_locked_pct", 90, 80)
     assert cat.is_risky("mood_gate_enabled", True, False) and not cat.is_risky("mood_gate_enabled", False, True)
     assert cat.is_risky("autonomous", False, True)
+    assert cat.is_risky("daily_loss_limit_sol", 1, 0) and not cat.is_risky("daily_loss_limit_sol", 0, 1)  # 0 switches the limit off
     assert cat.patch("filters.min_liquidity_usd", 5) == {"filters": {"min_liquidity_usd": 5}}

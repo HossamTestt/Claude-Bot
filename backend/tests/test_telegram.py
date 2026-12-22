@@ -346,3 +346,30 @@ async def test_stopbuy_and_blacklist_commands(tg):
     assert bot.sup.svc.config.blacklist["devs"] == {}
     await bot.handle_update(msg(STRANGER, "/stopbuy"))
     assert not bot.sup.svc.risk.halted
+
+
+@pytest.mark.asyncio
+async def test_basic_mode_screens_and_commands(tg):
+    bot, fake = tg
+    cfg = bot.sup.svc.config
+    await cfg.update_trading({"settings_mode": "BASIC"}, "test")
+    await bot.handle_update(msg(OWNER, "/settings"))
+    buttons = [b["callback_data"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
+    assert "ss:basic_buy_sol" in buttons and "ss:settings_mode" in buttons and "sc:safety" not in buttons
+    await bot.handle_update(msg(OWNER, "/set basic_take_profit_pct 40"))
+    assert bot.sup.cfg.snipe_take_profit_pct == 40
+    await bot.handle_update(msg(OWNER, "/set tp 60"))  # an Advanced setting would silently do nothing
+    assert "المتقدم" in fake.sent[-1]["text"] and cfg.trading.snipe_take_profit_pct != 60
+    await bot.handle_update(msg(OWNER, "/standard"))
+    assert cfg.trading.basic_mode == "TRADE" and bot.sup.cfg.strategy == "STANDARD"
+
+
+@pytest.mark.asyncio
+async def test_take_profit_levels_from_telegram(tg):
+    bot, fake = tg
+    await bot.handle_update(msg(OWNER, "/set tp_levels 50:25, 100:50"))
+    assert bot.sup.cfg.tp_levels == "50:25, 100:50"
+    await bot.handle_update(msg(OWNER, "/set tp_levels 100:50, 50:25"))
+    assert "50:25, 100:50" in fake.sent[-1]["text"] and bot.sup.cfg.tp_levels == "50:25, 100:50"
+    await bot.handle_update(msg(OWNER, "/set tp_levels off"))
+    assert bot.sup.cfg.tp_levels == ""

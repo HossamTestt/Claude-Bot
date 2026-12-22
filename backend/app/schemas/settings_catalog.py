@@ -37,6 +37,21 @@ class Section:
 
 S = Setting
 SECTIONS: tuple[Section, ...] = (
+    Section("basic", "✨", "Basic mode", "الوضع البسيط", (
+        S("settings_mode", "Settings mode", "وضع الإعدادات"),
+        S("basic_mode", "What to trade", "بيتداول إيه"),
+        S("basic_buy_sol", "Buy amount", "مبلغ الشراء", 0.01, "SOL", 0.01, 10, "up"),
+        S("basic_take_profit_pct", "Take-profit", "جني الربح", 5, "%", 1, 500),
+        S("basic_stop_loss_pct", "Stop-loss", "وقف الخسارة", 1, "%", 1, 50, "up"),
+        S("basic_max_open_positions", "Max open positions", "أقصى صفقات مفتوحة", 1, "", 1, 20, "up"),
+    )),
+    Section("sol", "🪙", "Amounts in SOL & profit levels", "المبالغ بالـ SOL ومستويات الربح", (
+        S("buy_amount_sol", "Buy amount (0 = use % and $ sizes)", "مبلغ الشراء (0 = استخدم النسبة والدولار)", 0.01, "SOL", 0, 10, "up"),
+        S("max_total_exposure_sol", "Max total in open trades (0 = off)", "أقصى إجمالي في الصفقات (0 = مقفول)", 0.1, "SOL", 0, 1000, "up0"),
+        S("daily_loss_limit_sol", "Stop buying at daily loss (0 = off)", "وقّف الشراء عند خسارة يومية (0 = مقفول)", 0.1, "SOL", 0, 1000, "up0"),
+        S("tp_levels", "Take-profit levels: gain%:sell%", "مستويات الربح: الربح%:نسبة البيع%"),
+        S("buy_retries", "Buy retries", "إعادة محاولة الشراء", 1, "", 0, 5),
+    )),
     Section("safety", "🛟", "Safety checks (always on)", "فحوصات الأمان (شغالة دايمًا)", (
         S("safety_max_top10_pct", "Max top-10 holders", "أقصى نسبة لأكبر 10 محافظ", 1, "%", 5, 70, "up"),
         S("safety_max_dev_pct", "Max dev wallet", "أقصى نسبة لمحفظة صاحب العملة", 1, "%", 0, 30, "up"),
@@ -264,13 +279,13 @@ def _field(key: str):  # noqa: ANN202
 
 
 def kind(key: str) -> str:
-    """bool | int | float | choice | multi"""
+    """bool | int | float | choice | multi | text"""
     ann = _field(key).annotation
     if typing.get_origin(ann) is list:
         return "multi"
     if isinstance(ann, type) and issubclass(ann, StrEnum):
         return "choice"
-    return {bool: "bool", int: "int"}.get(ann, "float")
+    return {bool: "bool", int: "int", str: "text"}.get(ann, "float")
 
 
 def choices(key: str) -> list[str]:
@@ -312,9 +327,9 @@ def patch(key: str, value: Any) -> dict[str, Any]:
 def is_risky(key: str, old: Any, new: Any) -> bool:
     """Does this change put more money at risk or switch a protection off?"""
     r = BY_KEY[key].risk
-    if key == "risk_per_trade_pct":  # 0 switches the cap off, which is the riskiest value
+    if key == "risk_per_trade_pct" or r == "up0":  # 0 switches the cap off, which is the riskiest value
         old, new = old or float("inf"), new or float("inf")
-    return {"up": lambda: new > old, "down": lambda: new < old, "on": lambda: bool(new) and not old, "off": lambda: bool(old) and not new}.get(r, lambda: False)()
+    return {"up": lambda: new > old, "up0": lambda: new > old, "down": lambda: new < old, "on": lambda: bool(new) and not old, "off": lambda: bool(old) and not new}.get(r, lambda: False)()
 
 
 def schema() -> list[dict[str, Any]]:

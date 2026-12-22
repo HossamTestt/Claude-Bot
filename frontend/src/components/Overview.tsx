@@ -164,7 +164,9 @@ export function PositionsPanel({ rows, waiting, flow, onChanged, onOpen }: { row
 
 function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: boolean; onClose: () => void; onOpen?: OpenCoin }) {
   const stop = p.trailing_active && p.trailing_stop_price_usd ? p.trailing_stop_price_usd : p.stop_loss_price_usd;
-  const target = p.take_profit_price_usd ?? p.entry_price_usd * 1.2;
+  const level = p.tp_levels?.[p.tp_done ?? 0]; // the next take-profit level, when there is no single target
+  const goal = p.take_profit_price_usd ?? (level ? p.entry_price_usd * (1 + level[0] / 100) : null);
+  const target = goal ?? Math.max(p.last_price_usd ?? 0, p.entry_price_usd * 1.2); // only the length of the bar
   const lo = Math.min(stop, p.stop_loss_price_usd, p.last_price_usd ?? stop);
   const hi = Math.max(target, p.last_price_usd ?? target);
   const at = (v: number) => `${((v - lo) / (hi - lo || 1)) * 100}%`;
@@ -186,7 +188,7 @@ function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: bool
         </button>
       </div>
       <div className="relative mt-4 h-2 rounded-full bg-ink-700" role="img"
-        aria-label={`price ${price(now)}, stop ${price(stop)}, target ${price(target)}`}>
+        aria-label={`price ${price(now)}, stop ${price(stop)}, target ${goal ? price(goal) : "none"}`}>
         <div className="absolute inset-y-0 left-0 rounded-l-full bg-down/30" style={{ width: at(p.entry_price_usd) }} />
         <div className="absolute inset-y-0 right-0 rounded-r-full bg-up/25" style={{ left: at(p.entry_price_usd) }} />
         <div className="absolute -top-1 h-4 w-px bg-muted" style={{ left: at(p.entry_price_usd) }} title={`entry ${price(p.entry_price_usd)}`} />
@@ -197,7 +199,7 @@ function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: bool
       <div className="num mt-2.5 flex flex-wrap justify-between gap-x-3 text-[13px]">
         <span className="text-down">{p.trailing_active ? "Trailing stop" : "Stop"} {price(stop)}</span>
         <span className="text-faint">Entry {price(p.entry_price_usd)}{now !== null ? `, now ${price(now)}` : ""}</span>
-        <span className="text-up">Target {price(target)}</span>
+        <span className="text-up">{p.take_profit_price_usd ? `Target ${price(goal)}` : level ? `Sells ${level[1]}% at ${price(goal)}` : "Trailing stop only"}</span>
       </div>
     </li>
   );

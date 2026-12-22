@@ -39,6 +39,30 @@ describe("Settings", () => {
     await waitFor(() => expect(patches[1]).toEqual({ snipe_profiles: ["NEW_POOL", "DEX_SCALPING"] }));
   });
 
+  it("Basic mode shows only its own settings and the trading mode", async () => {
+    const all = [
+      { id: "basic", title: "Basic mode", settings: [{ ...base, key: "settings_mode", label: "Settings mode", kind: "choice", choices: ["BASIC", "ADVANCED"] }] },
+      { id: "main", title: "Main", settings: [{ ...base, key: "mode", label: "Trading mode", kind: "choice", choices: ["PAPER"] }] },
+      { id: "sol", title: "SOL", settings: [{ ...base, key: "tp_levels", label: "Levels", kind: "text" }] },
+    ];
+    let settings_mode = "BASIC";
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        patches.push(JSON.parse(String(init.body)).values);
+        settings_mode = "ADVANCED";
+      }
+      return new Response(JSON.stringify(url.endsWith("schema") ? { sections: all } : { trading: { settings_mode, mode: "PAPER", tp_levels: "" } }), { status: 200 });
+    }));
+    render(<Settings d={null} onChanged={() => {}} />);
+    expect(await screen.findByRole("group", { name: "Trading mode" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "SOL" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    fireEvent.click(await screen.findByRole("button", { name: "SOL" }));
+    fireEvent.change(screen.getByLabelText(/Levels/), { target: { value: "50:25" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
+    await waitFor(() => expect(patches).toEqual([{ settings_mode: "ADVANCED" }, { tp_levels: "50:25" }]));
+  });
+
   it("helpers", () => {
     expect(toPatch({ "filters.a": 1, "filters.b": 2, c: 3 })).toEqual({ filters: { a: 1, b: 2 }, c: 3 });
     expect(isAllowedPath("config/schema")).toBe(true);

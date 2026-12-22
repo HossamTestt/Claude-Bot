@@ -226,6 +226,8 @@ class Position(Base, TimestampMixin):
     partial_proceeds_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     partial_fees_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     partial_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tp_done: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # take-profit levels already sold
+    exit_params: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # exit rules fixed at entry (schemas.config.exit_rules)
     entry_liquidity_usd: Mapped[float | None] = mapped_column(Float)  # for liquidity-collapse exits and re-entry checks
     token: Mapped[Token] = relationship(lazy="joined")
 

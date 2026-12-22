@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from app.agents.base import AgentStatus, BaseAgent
-from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filters, dex_profile_signal, flow_precheck
+from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filters, dex_profile_signal, flow_precheck, position_cap_usd
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
@@ -49,7 +49,7 @@ from app.engine import market_validation
 from app.integrations.jupiter import LAMPORTS_PER_SOL, SOL_MINT
 from app.integrations.pumpfun import LaunchObservation
 from app.schemas.agents import AnalysisReport, Candidate, FactorScore, MarketData, SecurityReport, Tier, Verdict
-from app.schemas.config import EmergencyAction, SnipeProfile, Strategy, TradingConfig, TradingMode, strategy_params
+from app.schemas.config import EmergencyAction, SnipeProfile, Strategy, TradingConfig, TradingMode, effective_config, exit_rules, strategy_params
 from app.services import Services
 
 log = logging.getLogger(__name__)
@@ -122,6 +122,7 @@ class Supervisor(BaseAgent):
         self.exec_fail_streak = 0
         self.scan_paused = False
         self.notifier = None  # e.g. TelegramBot: has .notify(text), must never block or raise
+        self._effective: tuple[TradingConfig, TradingConfig] | None = None  # (saved, effective)
         self._entry_reason: dict[str, str] = {}
         self.safety_skips: dict[str, list[str]] = {}  # mint -> why the safety gate last refused it
         self.launches = LaunchTracker()
@@ -149,6 +150,15 @@ class Supervisor(BaseAgent):
     # ------------------------------------------------------------------ properties
     @property
     def cfg(self) -> TradingConfig:
+        """The settings the bot trades with (Basic mode resolved)."""
+        saved = self.saved_cfg
+        if self._effective is None or self._effective[0] is not saved:
+            self._effective = (saved, effective_config(saved))
+        return self._effective[1]
+
+    @property
+    def saved_cfg(self) -> TradingConfig:
+        """The settings as saved: what the settings screens show and edit."""
         return self.svc.config.trading
 
     @property
@@ -856,7 +866,7 @@ class Supervisor(BaseAgent):
         broker = self.execution_broker()
         pf, _ = await self._portfolio(broker.mode if broker else cfg.mode.value)
         sp = strategy_params(cfg, Strategy.SNIPE, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
-        size = max(1.0, min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"]))
+        size = max(1.0, position_cap_usd(pf, sp, self.cfg) or 0.0)
         issues, summary, c, sec = await self._launch_issues(t, size, roll_snapshot=True)
         if c is None or sec is None:
             out["rejected"] += 1
@@ -928,6 +938,9 @@ class Supervisor(BaseAgent):
     async def _portfolio(self, mode: str):  # noqa: ANN202
         cash = await self.cash_usd(mode)
         since = await self.paper_since() if mode == "PAPER" else None
+        if self.sol_price is None:
+            with contextlib.suppress(Exception):  # still unknown: limits written in SOL refuse the entry
+                await self.get_sol_price()
         async with self.svc.db.session() as s:
             return await portfolio_state(
                 s, mode, cash, strategy_params(self.cfg)["cooldown_minutes"],
@@ -1123,11 +1136,13 @@ class Supervisor(BaseAgent):
                     await lifecycle.transition(s, opp, State.EXECUTION_FAILED, "EXECUTOR", {"error": fill.error, "order_id": order_id})
             else:
                 price = c.market.price_usd or fill.fill_price_usd
+                rules = exit_rules(cfg, strategy, profile)
                 pos = Position(token_id=token_id, opportunity_id=opp_id, mode=broker.mode, status="OPEN", qty_raw=str(fill.filled_out_raw),
                                decimals=decimals, entry_price_usd=fill.fill_price_usd, cost_usd=fill.notional_usd, entry_fees_usd=fill.fee_usd,
                                last_price_usd=price, last_price_at=datetime.now(UTC), high_water_price_usd=fill.fill_price_usd,
-                               stop_loss_price_usd=fill.fill_price_usd * (1 - strategy_params(cfg, strategy, profile)["stop_loss_pct"] / 100),
-                               take_profit_price_usd=fill.fill_price_usd * (1 + strategy_params(cfg, strategy, profile)["take_profit_pct"] / 100),
+                               stop_loss_price_usd=fill.fill_price_usd * (1 - rules["stop_loss_pct"] / 100),
+                               take_profit_price_usd=fill.fill_price_usd * (1 + rules["target"] / 100) if rules["target"] else None,
+                               exit_params=rules, tp_done=0,
                                strategy=strategy, profile=profile, entry_liquidity_usd=c.market.liquidity_usd)
                 s.add(pos)
                 await s.flush()
@@ -1186,7 +1201,7 @@ class Supervisor(BaseAgent):
             async with self.svc.db.session() as s:
                 opens = list((await s.execute(select(Position).where(Position.status == "OPEN"))).scalars())
             exits: list[tuple[int, str, float | None]] = []
-            partials: list[tuple[int, float | None]] = []
+            partials: list[tuple[int, float | None, float, int]] = []
             if opens:
                 prices, (exec_px, liq) = await asyncio.gather(
                     self._fetch_prices(sorted({p.token.mint for p in opens})),
@@ -1209,12 +1224,14 @@ class Supervisor(BaseAgent):
                             continue
                         self.price_fail_since.pop(p.id, None)
                         p.last_price_usd, p.last_price_at = mid or price, now
+                        if p.exit_params is None:  # opened before exit rules were stored: fixed from here on
+                            p.exit_params = exit_rules(cfg, p.strategy, p.profile)
                         upd = self.svc.risk.evaluate_position(PositionView(
                             id=p.id, entry_price=p.entry_price_usd, high_water=p.high_water_price_usd, stop_loss_price=p.stop_loss_price_usd,
                             take_profit_price=p.take_profit_price_usd, trailing_active=p.trailing_active,
                             trailing_stop_price=p.trailing_stop_price_usd, opened_at=_aware(p.created_at),
                             strategy=p.strategy or Strategy.STANDARD.value, profile=p.profile, entry_liquidity_usd=p.entry_liquidity_usd,
-                            partial_done=p.partial_at is not None),
+                            tp_done=p.tp_done or 0, exits=p.exit_params),
                             price, cfg, now, liquidity_usd=liq.get(p.id), volatility_pct=self._volatility(p.id, price) if snipe_pos else None)
                         if upd.trailing_active and not p.trailing_active:
                             activated.append((f"{p0.token.symbol}: trailing stop activated at ${price:.8g}", p.id))
@@ -1222,12 +1239,12 @@ class Supervisor(BaseAgent):
                         p.stop_loss_price_usd = upd.stop_loss_price
                         if upd.exit_reason:
                             exits.append((p.id, upd.exit_reason, mid or price))
-                        elif upd.partial:
-                            partials.append((p.id, mid or price))
+                        elif upd.sell_share:
+                            partials.append((p.id, mid or price, upd.sell_share, upd.tp_done))
             for pid, reason, price in exits:  # exits first: nothing may delay a stop
                 await self.close_position(pid, reason, price)
-            for pid, price in partials:
-                await self.take_partial_profit(pid, price)
+            for pid, price, share, level in partials:
+                await self.take_partial_profit(pid, price, share, level)
             if opens:
                 for msg, pid in stale:
                     await self.svc.logger.risk_event("STALE_PRICE", "CRITICAL", msg, pid)
@@ -1314,17 +1331,23 @@ class Supervisor(BaseAgent):
         xs = list(d)
         return statistics.fmean(abs(b / a - 1) * 100 for a, b in zip(xs, xs[1:], strict=False) if a > 0)
 
-    async def take_partial_profit(self, position_id: int, price: float | None) -> bool:
-        share = self.cfg.partial_tp_sell_pct / 100
+    async def take_partial_profit(self, position_id: int, price: float | None, share: float, level: int) -> bool:
+        """Sell `share` of what is left: take-profit levels up to number `level`."""
         async with self.svc.db.session() as s:
             p = await s.get(Position, position_id)
-            if p is None or p.partial_at is not None:
+            if p is None or (p.tp_done or 0) >= level:
                 return False
             if position_value(p) * min(share, 1 - share) < self.MIN_PARTIAL_USD:
-                return False  # too small to split: the other exits handle the whole position
-        return await self.close_position(position_id, PARTIAL_REASON, price, share=share)
+                rules = p.exit_params or {}
+                if rules.get("target") or level < len(rules.get("tp_levels") or []):
+                    return False  # too small to split: a later level or the other exits handle it
+                share = 1.0  # the last level and no other target: take the whole profit here
+        if share >= 1:
+            return await self.close_position(position_id, "TAKE_PROFIT", price)
+        return await self.close_position(position_id, PARTIAL_REASON, price, share=share, level=level)
 
-    async def close_position(self, position_id: int, reason: str, price: float | None = None, share: float = 1.0) -> bool:
+    async def close_position(self, position_id: int, reason: str, price: float | None = None, share: float = 1.0,
+                             level: int = 0) -> bool:
         """Sell the position (share < 1: a partial profit, the rest stays open)."""
         cfg = self.cfg
         async with self.svc.db.session() as s:
@@ -1341,7 +1364,7 @@ class Supervisor(BaseAgent):
                 qty = int(qty * share)
             n_attempts = (await s.execute(select(Order.id).where(Order.position_id == p.id, Order.side == "SELL"))).all()
             s.add(TradeProposal(token_id=token_id, position_id=p.id, side="SELL", mode=p.mode, reason=reason, status="EXECUTED", decided_by="RISK",
-                                decided_at=datetime.now(UTC)))
+                                decided_at=datetime.now(UTC), risk_decision={"tp_done": level} if share < 1 else {}))
         try:
             sol = await self.get_sol_price()
             order_id, fill = await self.svc.executor.execute(broker, key=f"exit-{position_id}-{len(n_attempts) + 1}", side="SELL", token_id=token_id,
@@ -1364,10 +1387,10 @@ class Supervisor(BaseAgent):
                 await self.svc.logger.risk_event("EXIT_FAILED", "WARNING", f"{symbol}: {reason} exit failed — {fill.error}; will retry", p.id)
             return False
         if share < 1:
-            return await self._finish_partial(position_id, fill, order_id)
+            return await self._finish_partial(position_id, fill, order_id, level)
         return await self._finish_close(position_id, reason, fill, order_id)
 
-    async def _finish_partial(self, position_id: int, fill: Fill, order_id: int | None) -> bool:
+    async def _finish_partial(self, position_id: int, fill: Fill, order_id: int | None, level: int) -> bool:
         """Book a partial sell: the position stays open with less quantity and a stop at break-even or better."""
         async with self.svc.db.session() as s:
             p = await s.get(Position, position_id)
@@ -1375,7 +1398,7 @@ class Supervisor(BaseAgent):
                 return False
             gross = fill.notional_usd or 0.0
             p.qty_raw = str(max(0, int(p.qty_raw) - int(fill.in_amount_raw)))
-            p.status, p.partial_at = "OPEN", datetime.now(UTC)
+            p.status, p.partial_at, p.tp_done = "OPEN", datetime.now(UTC), level
             p.partial_proceeds_usd = (p.partial_proceeds_usd or 0.0) + gross
             p.partial_fees_usd = (p.partial_fees_usd or 0.0) + fill.fee_usd
             p.stop_loss_price_usd = max(p.stop_loss_price_usd, p.entry_price_usd)
@@ -1470,7 +1493,7 @@ class Supervisor(BaseAgent):
                     t = await s.get(Transaction, tx.id)
                     t.status, t.confirmed_at = "CONFIRMED", datetime.now(UTC)
                 if reason == PARTIAL_REASON:
-                    await self._finish_partial(pos_id, fill, order_id)
+                    await self._finish_partial(pos_id, fill, order_id, int((prop.risk_decision or {}).get("tp_done") or 1))
                 else:
                     await self._finish_close(pos_id, reason, fill, order_id)
                 out["closed"] += 1
@@ -1677,7 +1700,7 @@ class Supervisor(BaseAgent):
             if t is None:
                 raise ValueError("launch is no longer tracked; cannot re-check it")
             sp = strategy_params(self.cfg, Strategy.SNIPE, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
-            size = max(1.0, min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"]))  # same size the scan used
+            size = max(1.0, position_cap_usd(pf, sp, self.cfg) or 0.0)  # same size the scan used
             issues, _summary, c, _sec = await self._launch_issues(t, size)
             if c is None:
                 raise ValueError(f"fresh on-chain data unavailable: {'; '.join(issues[:2])}")

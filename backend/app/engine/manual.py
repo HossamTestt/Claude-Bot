@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from app.agents.risk import classify_dex_profile, dex_profile_filters
+from app.agents.risk import classify_dex_profile, dex_profile_filters, position_cap_usd, sol_exposure_room_usd
 from app.db.models import (
     AnalysisResult,
     Opportunity,
@@ -88,11 +88,14 @@ async def default_size_usd(sup: Supervisor, profile: SnipeProfile) -> float:
     broker = sup.execution_broker()
     pf, _ = await sup._portfolio(broker.mode if broker else sup.cfg.mode.value)
     sp = strategy_params(sup.cfg, Strategy.SNIPE, profile)
-    return max(1.0, min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"]))
+    return max(1.0, position_cap_usd(pf, sp, sup.cfg) or 0.0)
 
 
 def max_size_usd(sup: Supervisor, profile: SnipeProfile) -> float:
-    return float(strategy_params(sup.cfg, Strategy.SNIPE, profile)["max_position_usd"])
+    cfg = sup.cfg
+    if cfg.buy_amount_sol:  # 5% above it, so a small move of the SOL price does not refuse the amount just offered
+        return cfg.buy_amount_sol * (sup.sol_price or 0.0) * 1.05
+    return float(strategy_params(cfg, Strategy.SNIPE, profile)["max_position_usd"])
 
 
 async def analyze_mint(sup: Supervisor, mint: str) -> Analysis:
@@ -179,8 +182,9 @@ def manual_limit_issue(sup: Supervisor, a: Analysis, size_usd: float, pf: Any) -
     breaker = sup.svc.risk.check_circuit_breakers(pf, cfg)
     if breaker:
         return f"التداول متوقف بسبب حد المخاطرة: {breaker}"
-    if size_usd > sp["max_position_usd"]:
-        return f"أقصى مبلغ للصفقة الواحدة ${sp['max_position_usd']:,.2f} (من الإعدادات)."
+    cap = max_size_usd(sup, a.profile)
+    if size_usd > cap:
+        return f"أقصى مبلغ للصفقة الواحدة ${cap:,.2f} (من الإعدادات)."
     if a.mint in pf.held_mints:
         return "عندك صفقة مفتوحة على العملة دي بالفعل."
     if pf.open_positions >= int(sp["max_open_positions"]):
@@ -191,6 +195,7 @@ def manual_limit_issue(sup: Supervisor, a: Analysis, size_usd: float, pf: Any) -
     if pf.trades_today >= cfg.max_daily_trades:
         return f"وصلت لحد الصفقات اليومي ({cfg.max_daily_trades})."
     room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd
+    room = min(room, sol_exposure_room_usd(pf, cfg))
     prof_exp = cfg.snipe_profile_max_exposure_pct.get(prof)
     if prof_exp is not None:
         room = min(room, pf.equity_usd * prof_exp / 100 - pf.profile_exposure_usd.get(prof, 0.0))

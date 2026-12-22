@@ -21,13 +21,13 @@ from app.db.models import SignalOutcome
 from app.db.session import Database
 from app.engine import entry_timing
 from app.engine.performance import MIN_SAMPLE
-from app.schemas.config import Strategy, TradingConfig, strategy_params
+from app.schemas.config import Strategy, TradingConfig, exit_rules
 
 TRACK_MINUTES = 35
 MAX_GAP_S = 150  # a longer hole in the prices makes the replay meaningless
 MAX_ACTIVE = 100  # two Jupiter price calls per cycle at most
 ROUND_TRIP_COST_PCT = 3.0  # about the typical entry + exit impact of the recorded paper trades
-NEW_RULES_OFF: dict[str, Any] = {"entry_confirm_enabled": False, "partial_tp_trigger_pct": 0.0, "breakeven_trigger_pct": 0.0,
+NEW_RULES_OFF: dict[str, Any] = {"entry_confirm_enabled": False, "tp_levels": "", "partial_tp_trigger_pct": 0.0, "breakeven_trigger_pct": 0.0,
                                  "stall_exit_minutes": 0.0}
 
 
@@ -47,10 +47,10 @@ def replay(path: list[list[float]], cfg: TradingConfig, profile: str | None) -> 
                 return None
         else:
             return None
-    sp = strategy_params(cfg, Strategy.SNIPE, profile)
+    sp = exit_rules(cfg, Strategy.SNIPE, profile)
     entry = path[start][1] * (1 + half)
     v = PositionView(id=0, entry_price=entry, high_water=entry, stop_loss_price=entry * (1 - sp["stop_loss_pct"] / 100),
-                     take_profit_price=entry * (1 + sp["take_profit_pct"] / 100), trailing_active=False, trailing_stop_price=None,
+                     take_profit_price=entry * (1 + sp["target"] / 100) if sp["target"] else None, exits=sp, trailing_active=False, trailing_stop_price=None,
                      opened_at=t0 + timedelta(seconds=path[start][0]), strategy=Strategy.SNIPE.value, profile=profile)
     left, got, reason, px = 1.0, 0.0, "END_OF_DATA", entry
     for sec, mid in path[start + 1:]:
@@ -60,9 +60,9 @@ def replay(path: list[list[float]], cfg: TradingConfig, profile: str | None) -> 
         if u.exit_reason:
             reason = u.exit_reason
             break
-        if u.partial:
-            share = sp["partial_tp_sell_pct"] / 100
-            got, left, v.partial_done = got + share * px, left - share, True
+        if u.sell_share:
+            share = left * u.sell_share
+            got, left, v.tp_done = got + share * px, left - share, u.tp_done
             v.stop_loss_price = max(v.stop_loss_price, entry)
     net = ((got + left * px) / entry - 1) * 100
     return {"net_pct": round(net, 2), "exit": reason, "peak_pct": round((v.high_water / entry - 1) * 100, 2)}

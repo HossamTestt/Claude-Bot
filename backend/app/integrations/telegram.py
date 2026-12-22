@@ -24,7 +24,7 @@ from sqlalchemy import select
 from app.db.models import Position, SystemLog, Token, TradeProposal
 from app.engine.portfolio import open_pnl
 from app.integrations.telegram_settings import SettingsMenu
-from app.schemas.config import Strategy
+from app.schemas.config import SettingsMode, Strategy
 
 if TYPE_CHECKING:
     from app.agents.supervisor import Supervisor
@@ -457,7 +457,9 @@ class TelegramBot(SettingsMenu):
         await self.send(chat_id, self.demo_text(await self.sup.demo_report()), self.menu_keyboard())
 
     async def _set_strategy(self, chat_id: int, strategy: Strategy) -> None:
-        await self.sup.svc.config.update_trading({"strategy": strategy.value}, "TELEGRAM")
+        basic = self.sup.saved_cfg.settings_mode == SettingsMode.BASIC
+        patch = {"basic_mode": "SNIPE" if strategy == Strategy.SNIPE else "TRADE"} if basic else {"strategy": strategy.value}
+        await self.sup.svc.config.update_trading(patch, "TELEGRAM")
         await self.sup.svc.logger.log("WARNING", "SUPERVISOR", "config_updated", f"Strategy set to {strategy.value} from Telegram")
         note = ("🎯 <b>SNIPE</b>: عملات حقيقية بس، دخول بإشارة شارت + زخم شراء، ربح سريع وخروج، ويرجع يدخل لو ظهرت فرصة جديدة."
                 if strategy == Strategy.SNIPE else "🛡 <b>STANDARD</b>: فلتر أمان كامل وسكور 80+ قبل أي دخول.")
@@ -676,6 +678,8 @@ class TelegramBot(SettingsMenu):
         await self.send(chat_id, txt or f"⚠️ إدارة المخاطر رفضتها: {_e('; '.join(res.get('reasons') or [])[:300])}", self.menu_keyboard())
 
     async def cmd_newpool(self, chat_id: int, args: list[str]) -> None:
+        if self.sup.saved_cfg.settings_mode == SettingsMode.BASIC:
+            raise ValueError("ده إعداد متقدم. في الوضع البسيط اختار Snipe من /settings (بيشمل الـ pools الجديدة).")
         cur = [str(p) for p in self.sup.cfg.snipe_profiles]
         on = "NEW_POOL" in cur
         want = {"on": True, "off": False}.get((args[0] if args else "toggle").lower(), not on)

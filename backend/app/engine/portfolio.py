@@ -172,6 +172,7 @@ async def portfolio_state(
         # after you resume trading, the loss streak restarts (otherwise old losses would halt it again at once)
         consecutive_losses=consecutive_losses([p for p in recent_closed if streak_since is None or (p.closed_at and _aware(p.closed_at) >= streak_since)]), held_mints={p.token.mint for p in opens}, cooldown_mints=cooldown,
         profile_open=profile_open, profile_exposure_usd=profile_exposure,
+        sol_price_usd=sol_price_usd, pnl_today_usd=realized_today + unrealized_opened_today,
     )
     extra = {"unrealized_pnl_usd": unrealized, "realized_today_usd": realized_today}
     return pf, extra

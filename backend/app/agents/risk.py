@@ -10,7 +10,7 @@ from typing import Any
 
 from app.agents.base import BaseAgent
 from app.schemas.agents import AnalysisReport, Candidate, RiskDecision, RiskDecisionStatus, SecurityReport, Tier, Verdict
-from app.schemas.config import SnipeProfile, Strategy, TradingConfig, strategy_params
+from app.schemas.config import SnipeProfile, Strategy, TradingConfig, exit_rules, strategy_params
 
 
 @dataclass
@@ -26,12 +26,27 @@ class PortfolioState:
     cooldown_mints: set[str] = field(default_factory=set)
     profile_open: dict[str, int] = field(default_factory=dict)  # open positions per SNIPE profile
     profile_exposure_usd: dict[str, float] = field(default_factory=dict)  # current value per SNIPE profile
+    sol_price_usd: float | None = None  # for the limits written in SOL
+    pnl_today_usd: float = 0.0  # closed today + open trades opened today (deposits and SOL price moves are not in it)
 
     @property
     def daily_drawdown_pct(self) -> float:
         if self.day_start_equity_usd <= 0:
             return 0.0
         return max(0.0, (self.day_start_equity_usd - self.equity_usd) / self.day_start_equity_usd * 100)
+
+
+def position_cap_usd(pf: PortfolioState, sp: dict, cfg: TradingConfig) -> float | None:
+    """What one position may cost: the fixed SOL amount when one is set, else the % / $ settings. None = no SOL price."""
+    if cfg.buy_amount_sol:
+        return cfg.buy_amount_sol * pf.sol_price_usd if pf.sol_price_usd else None
+    return min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"])
+
+
+def sol_exposure_room_usd(pf: PortfolioState, cfg: TradingConfig) -> float:
+    if not cfg.max_total_exposure_sol:
+        return float("inf")
+    return cfg.max_total_exposure_sol * pf.sol_price_usd - pf.exposure_usd if pf.sol_price_usd else 0.0
 
 
 def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig, min_liquidity_usd: float | None = None) -> list[str]:
@@ -312,7 +327,8 @@ class PositionView:
     strategy: str = Strategy.STANDARD.value
     profile: str | None = None
     entry_liquidity_usd: float | None = None
-    partial_done: bool = False
+    tp_done: int = 0  # take-profit levels already sold
+    exits: dict[str, Any] | None = None  # rules fixed at entry; None = today's settings
 
 
 BREAKEVEN_BUFFER_PCT = 0.5  # the break-even stop sits this much above the entry, to cover the exit itself
@@ -325,7 +341,8 @@ class PositionUpdate:
     trailing_stop_price: float | None
     stop_loss_price: float
     exit_reason: str | None = None
-    partial: bool = False  # take the partial profit now, keep the rest
+    tp_done: int = 0
+    sell_share: float = 0.0  # sell this share of what is left now, keep the rest (take-profit levels up to tp_done)
 
 
 class RiskManager(BaseAgent):
@@ -360,6 +377,8 @@ class RiskManager(BaseAgent):
             return f"Daily drawdown {pf.daily_drawdown_pct:.2f}% ≥ limit {sp['max_daily_drawdown_pct']:.2f}%"
         if pf.consecutive_losses >= sp["max_consecutive_losses"]:
             return f"{pf.consecutive_losses} consecutive losses ≥ limit {sp['max_consecutive_losses']:.0f}"
+        if cfg.daily_loss_limit_sol and pf.sol_price_usd and -pf.pnl_today_usd >= cfg.daily_loss_limit_sol * pf.sol_price_usd:
+            return f"Daily loss {-pf.pnl_today_usd / pf.sol_price_usd:.3f} SOL ≥ limit {cfg.daily_loss_limit_sol:g} SOL"
         return None
 
     # ---------------- entry approval ----------------
@@ -415,22 +434,25 @@ class RiskManager(BaseAgent):
                   f"Quoted price impact {price_impact_pct:.2f}% > {cfg.max_price_impact_pct:.2f}%")
 
         # ---- sizing ----
+        cap = position_cap_usd(pf, sp, cfg)
+        check("sol_price", bool(pf.sol_price_usd) or not (cfg.buy_amount_sol or cfg.max_total_exposure_sol or cfg.daily_loss_limit_sol),
+              "SOL price unavailable: the limits in SOL cannot be applied")
         size = min(
-            pf.equity_usd * sp["position_pct"] / 100,
-            sp["max_position_usd"],
+            cap or 0.0,
             pf.cash_usd,
             liq * cfg.max_pool_share_pct / 100,
         )
         if sp["risk_per_trade_pct"]:  # a wider stop gets a smaller position, so every stop costs about the same
             size = min(size, pf.equity_usd * sp["risk_per_trade_pct"] / sp["stop_loss_pct"])
         exposure_room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd  # global limit (all profiles together)
+        exposure_room = min(exposure_room, sol_exposure_room_usd(pf, cfg))
         prof_exp = cfg.snipe_profile_max_exposure_pct.get(prof) if prof else None
         if prof_exp is not None:
             exposure_room = min(exposure_room, pf.equity_usd * prof_exp / 100 - pf.profile_exposure_usd.get(prof, 0.0))
         size = min(size, max(0.0, exposure_room))
         checks["size_usd"] = round(size, 2)
         checks["exposure_room_usd"] = round(exposure_room, 2)
-        check("exposure", exposure_room > 1.0, f"Portfolio exposure limit {sp['max_exposure_pct']}% reached")
+        check("exposure", exposure_room > 1.0, f"Portfolio exposure limit reached ({sp['max_exposure_pct']}%" + (f" / {cfg.max_total_exposure_sol:g} SOL)" if cfg.max_total_exposure_sol else ")"))
         check("min_size", size >= 1.0, f"Computed position size ${size:.2f} too small (cash/limits)")
 
         ok = not reasons
@@ -463,23 +485,30 @@ class RiskManager(BaseAgent):
         the peak (high_water) and the trailing stop are persisted on the position, so they survive restarts.
         The trail only ever moves up. It widens with recent volatility (up to 2x the configured distance) and,
         for SNIPE positions, fires `trailing_exec_buffer_pct` early to absorb the delay between check and sell.
-        Order: stop-loss → liquidity collapse → trailing stop → take-profit → stalled → max hold → partial profit.
+        Order: stop-loss → liquidity collapse → trailing stop → take-profit → stalled → max hold → take-profit levels.
+        Levels are shares of the ORIGINAL position; several reached at once are sold together, and reaching the level that
+        completes 100% closes the trade.
         The stop only moves up: to break-even once the position has gained breakeven_trigger_pct."""
         now = now or datetime.now(UTC)
-        sp = strategy_params(cfg, p.strategy, p.profile)
+        sp = p.exits or exit_rules(cfg, p.strategy, p.profile)
         hw = max(p.high_water, price)
         trailing_active = p.trailing_active or price >= p.entry_price * (1 + sp["trailing_activation_pct"] / 100)
         trail_px = p.trailing_stop_price
         if trailing_active:
             dist = sp["trailing_distance_pct"]
             if volatility_pct:
-                dist = min(dist * 2, max(dist, cfg.trailing_volatility_mult * volatility_pct))
+                dist = min(dist * 2, max(dist, sp["trailing_volatility_mult"] * volatility_pct))
             trail_px = max(trail_px or 0.0, hw * (1 - dist / 100))
-        upd = PositionUpdate(high_water=hw, trailing_active=trailing_active, trailing_stop_price=trail_px, stop_loss_price=p.stop_loss_price)
+        upd = PositionUpdate(high_water=hw, trailing_active=trailing_active, trailing_stop_price=trail_px, stop_loss_price=p.stop_loss_price, tp_done=p.tp_done)
         if sp["breakeven_trigger_pct"] and hw >= p.entry_price * (1 + sp["breakeven_trigger_pct"] / 100):
             upd.stop_loss_price = max(p.stop_loss_price, p.entry_price * (1 + BREAKEVEN_BUFFER_PCT / 100))
         age_min = (now - p.opened_at).total_seconds() / 60
         drop = sp["liquidity_drop_exit_pct"]
+        levels = sp["tp_levels"]
+        reached = p.tp_done
+        while reached < len(levels) and price >= p.entry_price * (1 + levels[reached][0] / 100):
+            reached += 1
+        sold, due = (sum(share for _, share in levels[a:b]) for a, b in ((0, p.tp_done), (p.tp_done, reached)))
         if price <= upd.stop_loss_price:
             upd.exit_reason = "BREAKEVEN_STOP" if upd.stop_loss_price >= p.entry_price else "STOP_LOSS"
         elif (drop and p.entry_liquidity_usd and liquidity_usd is not None
@@ -487,12 +516,12 @@ class RiskManager(BaseAgent):
             upd.exit_reason = "LIQUIDITY_DROP"
         elif trailing_active and trail_px is not None and price <= trail_px * (1 + sp["trailing_exec_buffer_pct"] / 100):
             upd.exit_reason = "TRAILING_STOP"
-        elif p.take_profit_price is not None and price >= p.take_profit_price:
+        elif (p.take_profit_price is not None and price >= p.take_profit_price) or (due and sold + due >= 99.99):
             upd.exit_reason = "TAKE_PROFIT"
         elif sp["stall_exit_minutes"] and age_min >= sp["stall_exit_minutes"] and hw < p.entry_price * (1 + sp["stall_min_gain_pct"] / 100):
             upd.exit_reason = "STALLED"
         elif age_min >= sp["max_hold_minutes"]:
             upd.exit_reason = "MAX_HOLD"
-        elif sp["partial_tp_trigger_pct"] and not p.partial_done and price >= p.entry_price * (1 + sp["partial_tp_trigger_pct"] / 100):
-            upd.partial = True
+        elif due:
+            upd.tp_done, upd.sell_share = reached, due / (100 - sold)
         return upd

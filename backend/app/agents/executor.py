@@ -69,7 +69,8 @@ class ExecutorAgent(BaseAgent):
                 return None, Fill(ok=False, side=side, error="duplicate order (idempotency key already used)", extra={"duplicate": True})
 
             fill: Fill | None = None
-            for attempt in range(1, self.max_attempts + 1):
+            attempts = 1 + cfg.buy_retries if side == "BUY" else self.max_attempts
+            for attempt in range(1, attempts + 1):
                 why = abort() if abort else None
                 if why:
                     fill = Fill(ok=False, side=side, error=why)

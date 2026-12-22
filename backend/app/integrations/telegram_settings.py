@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from app.schemas import settings_catalog as cat
-from app.schemas.config import PRESETS, TradingMode
+from app.schemas.config import BASIC_KEYS, OPERATIONAL_KEYS, PRESETS, SettingsMode, TradingMode, parse_tp_levels
 
 Keyboard = list[list[tuple[str, str]]]
 PAGE = 10
@@ -41,7 +41,7 @@ UNITS = {"min": " د", "s": " ث", "h": " س", "SOL": " SOL", "bps": " bps", "ms
 CHOICES = {
     "PAPER": "PAPER (تجريبي)", "APPROVAL": "APPROVAL (بموافقتك)", "LIVE": "LIVE (فلوس حقيقية)", "STANDARD": "🛡 Standard", "SNIPE": "🎯 Snipe",
     "PUMP_FUN_EARLY_LAUNCH": "🚀 Pump.fun جديد", "PUMPSWAP_DEX": "🎓 PumpSwap", "DEX_SCALPING": "⚡ اسكالب DEX",
-    "NEW_POOL": "🆕 Pools جديدة", "CLOSE_ALL": "يقفل كل الصفقات", "HOLD": "يوقف الشراء بس",
+    "NEW_POOL": "🆕 Pools جديدة", "BASIC": "✨ بسيط", "ADVANCED": "🧰 متقدم", "TRADE": "🛡 تداول", "SCALP": "⚡ اسكالب", "CLOSE_ALL": "يقفل كل الصفقات", "HOLD": "يوقف الشراء بس",
 }
 
 
@@ -55,7 +55,7 @@ def fmt(key: str, v: Any) -> str:
     if isinstance(v, list):
         return f"{len(v)} شغالين"
     if isinstance(v, str):
-        return CHOICES.get(v, v)
+        return CHOICES.get(v, v) if v else "مقفول"
     unit = cat.BY_KEY[key].unit
     s = f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"
     return f"${s}" if unit == "$" else f"{s}{UNITS.get(unit, unit)}"
@@ -78,6 +78,13 @@ def parse_value(key: str, raw: str) -> Any:
     if k == "choice":
         if raw not in cat.choices(key):
             raise ValueError("اختيار غير متاح.")
+        return raw
+    if k == "text":
+        raw = "" if raw.strip().lower() in ("off", "0", "-") else raw
+        try:
+            parse_tp_levels(raw)
+        except ValueError as e:
+            raise ValueError(f"اكتبها كده: 50:25, 100:50 (عند ربح 50% بيع 25%، وعند 100% بيع 50%). {e}") from None
         return raw
     if k == "multi":
         raise ValueError("غيّرها من الزراير في /settings")
@@ -107,7 +114,12 @@ class SettingsMenu:
 
     # ---------------------------------------------------------------- screens
     def home_screen(self) -> tuple[str, Keyboard]:
-        c = self.sup.cfg  # type: ignore[attr-defined]
+        c = self.sup.saved_cfg  # type: ignore[attr-defined]
+        if c.settings_mode == SettingsMode.BASIC:
+            rows = [[(f"{s.ar}: {fmt(s.key, cat.get(c, s.key))}", f"ss:{s.key}")] for s in cat.SECTION_BY_ID["basic"].settings]
+            return (f"✨ <b>الوضع البسيط</b> · {_e(fmt('mode', str(c.mode)))}\nفحوصات الأمان شغالة دايمًا بقيمها الافتراضية.\n"
+                    "التغييرات بتتطبق على الصفقات الجديدة بس.",
+                    [*rows, [("وضع التداول", "ss:mode")], [("🏠 القائمة", "home")]])
         text = (f"⚙️ <b>الإعدادات</b>\nالوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · الاستراتيجية: <b>{_e(fmt('strategy', str(c.strategy)))}</b>\n"
                 f"الصفقة: {fmt('snipe_position_pct', c.snipe_position_pct)} من الرصيد، بحد أقصى {fmt('snipe_max_position_usd', c.snipe_max_position_usd)}\n"
                 f"الربح +{c.snipe_take_profit_pct:g}% · الوقف -{c.snipe_stop_loss_pct:g}% · المدة {c.snipe_max_hold_minutes:g} د\n\n"
@@ -118,7 +130,7 @@ class SettingsMenu:
         return text, kb
 
     def section_screen(self, sid: str, page: int = 0) -> tuple[str, Keyboard]:
-        sec, cfg = cat.SECTION_BY_ID[sid], self.sup.cfg  # type: ignore[attr-defined]
+        sec, cfg = cat.SECTION_BY_ID[sid], self.sup.saved_cfg  # type: ignore[attr-defined]
         pages = (len(sec.settings) - 1) // PAGE + 1
         page = max(0, min(page, pages - 1))
         kb: Keyboard = []
@@ -134,7 +146,7 @@ class SettingsMenu:
         return f"{sec.icon} <b>{_e(sec.ar)}</b>\nاضغط على أي إعداد لتغييره.", kb
 
     def setting_screen(self, key: str, proposed: Any = None) -> tuple[str, Keyboard]:
-        s, k, cur = cat.BY_KEY[key], cat.kind(key), cat.get(self.sup.cfg, key)  # type: ignore[attr-defined]
+        s, k, cur = cat.BY_KEY[key], cat.kind(key), cat.get(self.sup.saved_cfg, key)  # type: ignore[attr-defined]
         back = [("⬅️ رجوع", f"sc:{cat.SECTION_OF[key]}:{self._page_of(key)}"), ("🏠 القائمة", "home")]
         lines = [f"<b>{_e(s.ar)}</b>", f"<i>{_e(s.en)}</i>", "", f"القيمة الحالية: <b>{_e(fmt(key, cur))}</b>"]
         kb: Keyboard = []
@@ -142,6 +154,8 @@ class SettingsMenu:
             kb += [[(f"{'✅' if c in cur else '❌'} {CHOICES.get(c, c)}", f"sm:{key}:{c}")] for c in cat.choices(key)]
         elif k == "choice":
             kb += [[(f"{'✅ ' if c == cur else ''}{CHOICES.get(c, c)}", f"sp:{key}:{c}")] for c in cat.choices(key)]
+        elif k == "text":
+            kb.append([("✏️ اكتب القيمة", f"si:{key}"), ("❌ اقفلها", f"sp:{key}:off")])
         elif k in ("int", "float"):
             lo, hi = cat.tg_limits(key)
             lines.append(f"المسموح: {fmt(key, lo)} – {fmt(key, hi)}")
@@ -167,7 +181,7 @@ class SettingsMenu:
         if n is None or not 0 <= n < len(items):
             return ("📦 <b>إعدادات جاهزة</b>\nبتغيّر مجموعة إعدادات مرة واحدة، وبترجّع الوضع PAPER.",
                     [*[[(p["title"], f"sr:{i}")] for i, (_, p) in enumerate(items)], [("⬅️ رجوع", "sh")]])
-        cfg, title = self.sup.cfg, items[n][1]["title"]  # type: ignore[attr-defined]
+        cfg, title = self.sup.saved_cfg, items[n][1]["title"]  # type: ignore[attr-defined]
         diffs = []
         for key, new in items[n][1]["values"].items():
             if key in cat.BY_KEY and (cur := cat.get(cfg, key)) != new:
@@ -182,6 +196,8 @@ class SettingsMenu:
         if keys == ("mode",):
             await sup.set_mode(TradingMode(value), actor="TELEGRAM")
             return
+        if sup.saved_cfg.settings_mode == SettingsMode.BASIC and not set(keys) <= BASIC_KEYS | OPERATIONAL_KEYS:
+            raise ValueError("انت في الوضع البسيط، والإعداد ده بيشتغل في المتقدم بس. غيّر الوضع من /settings")
         values: dict[str, Any] = {}
         for k in keys:
             values.update(cat.patch(k, value))
@@ -214,7 +230,11 @@ class SettingsMenu:
         await self._show(chat_id, message_id, *screen)
 
     async def _setting_action(self, chat_id: int, cmd: str, key: str, raw: str) -> tuple[str, Keyboard]:
-        cur = cat.get(self.sup.cfg, key)  # type: ignore[attr-defined]
+        cur = cat.get(self.sup.saved_cfg, key)  # type: ignore[attr-defined]
+        if cmd == "si" and cat.kind(key) == "text":
+            self.awaiting[chat_id] = (key, time.monotonic() + INPUT_TTL_S)
+            return (f"✏️ <b>{_e(cat.BY_KEY[key].ar)}</b>\nالحالي: {_e(fmt(key, cur))}\nمثال: 50:25, 100:50 يعني عند ربح 50% بيع 25%، وعند 100% بيع 50%.",
+                    [[("❌ إلغاء", f"ss:{key}")]])
         if cmd == "si" and cat.kind(key) in ("int", "float"):
             self.awaiting[chat_id] = (key, time.monotonic() + INPUT_TTL_S)
             lo, hi = cat.tg_limits(key)
@@ -253,11 +273,11 @@ class SettingsMenu:
         keys = ALIASES.get(name) or ((name,) if name in cat.BY_KEY else None)
         if keys is None:
             raise ValueError("إعداد مش معروف. الاختصارات: " + ", ".join(ALIASES) + "، أو افتح /settings")
-        values = [parse_value(k, args[1].upper() if cat.kind(k) == "choice" else args[1]) for k in keys]
-        if len(keys) == 1 and cat.is_risky(keys[0], cat.get(self.sup.cfg, keys[0]), values[0]):  # type: ignore[attr-defined]
+        values = [parse_value(k, args[1].upper() if cat.kind(k) == "choice" else " ".join(args[1:]) if cat.kind(k) == "text" else args[1]) for k in keys]
+        if len(keys) == 1 and cat.is_risky(keys[0], cat.get(self.sup.saved_cfg, keys[0]), values[0]):  # type: ignore[attr-defined]
             await self._show(chat_id, 0, *self.setting_screen(keys[0], values[0]))
             return
-        if len(keys) > 1 and args[2:] != ["yes"] and any(cat.is_risky(k, cat.get(self.sup.cfg, k), v) for k, v in zip(keys, values, strict=True)):  # type: ignore[attr-defined]
+        if len(keys) > 1 and args[2:] != ["yes"] and any(cat.is_risky(k, cat.get(self.sup.saved_cfg, k), v) for k, v in zip(keys, values, strict=True)):  # type: ignore[attr-defined]
             raise ValueError(f"ده بيزوّد المخاطرة في {len(keys)} إعدادات. للتأكيد: /set {name} {args[1]} yes")
         await self.apply_setting(keys, values[0])
         await self._show(chat_id, 0, *self.setting_screen(keys[0]))

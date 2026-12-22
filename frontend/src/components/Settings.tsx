@@ -9,7 +9,7 @@ import { Panel } from "./ui";
 export interface SettingDef {
   key: string; // "field" or "filters.field"
   label: string;
-  kind: "int" | "float" | "bool" | "choice" | "multi";
+  kind: "int" | "float" | "bool" | "choice" | "multi" | "text";
   unit: string;
   step: number;
   risk: string;
@@ -35,6 +35,10 @@ const CHOICE_LABELS: Record<string, string> = {
   APPROVAL: "Ask me first",
   CLOSE_ALL: "Close everything",
   HOLD: "Hold positions, stop buying",
+  BASIC: "Basic",
+  ADVANCED: "Advanced",
+  TRADE: "Trade",
+  SCALP: "Scalp",
 };
 
 export function readSetting(cfg: Cfg, key: string): unknown {
@@ -94,6 +98,10 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
   async function save() {
     const values: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(draft)) {
+      if (defs.get(k)?.kind === "text") {
+        values[k] = v.trim();
+        continue;
+      }
       if (v.trim() === "" || Number.isNaN(Number(v))) {
         setMsg({ ok: false, text: `${defs.get(k)?.label ?? k}: not a number` });
         return;
@@ -158,7 +166,8 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
       <label key={f.key} className="grid grid-cols-[1fr_130px] items-center gap-6 py-2.5 text-[15px] text-bone">
         <span>{f.label}{f.unit && <span className="text-muted"> ({f.unit})</span>}
           {edited && <span className="num block text-[13px] text-neon">was {String(v ?? "empty")}</span>}</span>
-        <input className={`${input} ${edited ? "border-neon" : ""}`} type="number" step={f.kind === "int" ? 1 : "any"}
+        <input className={`${input} ${edited ? "border-neon" : ""}`} type={f.kind === "text" ? "text" : "number"} step={f.kind === "int" ? 1 : "any"}
+          placeholder={f.kind === "text" ? "50:25, 100:50" : undefined}
           min={f.min ?? undefined} max={f.max ?? undefined} value={draft[f.key] ?? String(v ?? "")}
           onChange={(e) => {
             const x = e.target.value;
@@ -175,10 +184,16 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
   if (!cfg) return <Panel title="Settings"><p className="text-[14px] text-muted">{msg?.text ?? "Loading settings…"}</p></Panel>;
 
   const q = query.trim().toLowerCase();
-  const current = open ?? sections[0]?.id;
+  const basic = cfg.settings_mode === "BASIC";
+  const mode = defs.get("mode");
+  // Basic mode: only its own few settings (and paper / approval) do anything, so only they are shown
+  const visible = basic
+    ? sections.filter((s) => s.id === "basic").map((s) => ({ ...s, settings: mode ? [...s.settings, mode] : s.settings }))
+    : sections;
+  const current = visible.some((s) => s.id === open) || open === LIVE ? open : visible[0]?.id;
   const shown = q
-    ? sections.map((s) => ({ ...s, settings: s.settings.filter((f) => f.label.toLowerCase().includes(q)) })).filter((s) => s.settings.length > 0)
-    : sections.filter((s) => s.id === current);
+    ? visible.map((s) => ({ ...s, settings: s.settings.filter((f) => f.label.toLowerCase().includes(q)) })).filter((s) => s.settings.length > 0)
+    : visible.filter((s) => s.id === current);
   const nav = (on: boolean) => `w-full rounded-lg px-3 py-2 text-left text-[15px] whitespace-nowrap ${on ? "bg-ink-800 font-medium text-bone" : "text-muted hover:text-bone"}`;
 
   return (
@@ -187,7 +202,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
         <input type="search" aria-label="Find a setting" placeholder="Find a setting" value={query} onChange={(e) => setQuery(e.target.value)}
           className="w-full rounded-lg border border-line bg-ink-850 px-3 py-2 text-[15px] text-bone placeholder:text-faint focus:border-neon focus:outline-none" />
         <nav aria-label="Setting groups" className="scroll-thin mt-3 flex gap-1 overflow-x-auto lg:max-h-[calc(100vh-18rem)] lg:flex-col lg:overflow-y-auto">
-          {sections.map((s) => {
+          {visible.map((s) => {
             const edited = s.settings.filter((f) => f.key in draft).length;
             return (
               <button key={s.id} type="button" aria-current={!q && s.id === current ? "true" : undefined} className={`${nav(!q && s.id === current)} shrink-0`}
@@ -204,6 +219,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
       <div className="flex min-w-0 flex-col gap-5">
         {shown.map((s) => (
           <Panel key={s.id} title={s.title}>
+            {basic && <p className="mb-2 max-w-[640px] text-[14px] text-muted">The safety checks always run, with their default limits. Your Advanced settings are kept and come back when you switch.</p>}
             <div className="max-w-[640px] divide-y divide-line">{s.settings.map(field)}</div>
           </Panel>
         ))}

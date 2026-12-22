@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import desc, func, or_, select
 
+from app.agents.risk import position_cap_usd
 from app.agents.supervisor import LIVE_CONFIRMATION_PHRASE, Supervisor
 from app.engine.funds import FundsError, parse_amount_sol
 from app.engine.technicals import Candle, analyze_technicals
@@ -87,7 +88,7 @@ async def dashboard(req: Request) -> dict[str, Any]:
                 "consecutive_losses": pf.consecutive_losses, "max_consecutive_losses": sp["max_consecutive_losses"],
                 "stop_loss_pct": sp["stop_loss_pct"], "take_profit_pct": sp["take_profit_pct"],
                 "trailing_activation_pct": sp["trailing_activation_pct"], "trailing_distance_pct": sp["trailing_distance_pct"],
-                "max_position_pct": sp["position_pct"], "max_position_usd": sp["max_position_usd"], "max_hold_minutes": sp["max_hold_minutes"],
+                "max_position_pct": sp["position_pct"], "max_position_usd": position_cap_usd(pf, sp, cfg), "max_hold_minutes": sp["max_hold_minutes"],
                 "halted": svc.risk.halted, "halt_reason": svc.risk.halt_reason,
             }
         else:
@@ -191,7 +192,7 @@ def _pos(p: Position) -> dict[str, Any]:
         "trailing_active": p.trailing_active, "trailing_stop_price_usd": p.trailing_stop_price_usd, "high_water_price_usd": p.high_water_price_usd,
         "opened_at": iso(p.created_at), "closed_at": iso(p.closed_at), "exit_price_usd": p.exit_price_usd, "exit_reason": p.exit_reason,
         "realized_pnl_usd": p.realized_pnl_usd, "fees_usd": (p.entry_fees_usd or 0) + (p.exit_fees_usd or 0),
-        "strategy": p.strategy, "profile": p.profile, "partial_at": iso(p.partial_at), "partial_proceeds_usd": p.partial_proceeds_usd or 0.0,
+        "strategy": p.strategy, "profile": p.profile, "partial_at": iso(p.partial_at), "tp_done": p.tp_done or 0, "tp_levels": (p.exit_params or {}).get("tp_levels") or [], "partial_proceeds_usd": p.partial_proceeds_usd or 0.0,
     }
 
 
@@ -396,7 +397,7 @@ async def integrations(req: Request) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ configuration
 @router.get("/config")
 async def get_config(req: Request) -> dict[str, Any]:
-    return {"trading": sup(req).cfg.model_dump(mode="json"), "live_confirmation_phrase": LIVE_CONFIRMATION_PHRASE,
+    return {"trading": sup(req).saved_cfg.model_dump(mode="json"), "live_confirmation_phrase": LIVE_CONFIRMATION_PHRASE,
             "live_trading_enabled_env": sup(req).svc.settings.live_trading_enabled}
 
 

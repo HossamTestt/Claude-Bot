@@ -64,11 +64,65 @@ class FilterRules(BaseModel):
     min_h1_sells_if_buys: int = Field(5, ge=0)  # buys but ~no sells in 1h → honeypot-like REJECT
 
 
+class SettingsMode(StrEnum):
+    BASIC = "BASIC"  # the basic_* fields decide; everything else comes from a template (effective_config)
+    ADVANCED = "ADVANCED"  # every setting is used as saved
+
+
+class BasicMode(StrEnum):
+    SNIPE = "SNIPE"  # new launches and new pools
+    TRADE = "TRADE"  # the STANDARD strategy: full filter and score
+    SCALP = "SCALP"  # pullbacks on established pairs and graduated coins
+
+
+MAX_TP_LEVELS = 6
+
+
+def parse_tp_levels(text: str) -> list[list[float]]:
+    """"50:25, 100:50" -> [[50, 25], [100, 50]]: at +50% sell 25% of the position, at +100% sell 50% of it."""
+    out: list[list[float]] = []
+    for part in (x for x in text.replace("%", "").split(",") if x.strip()):
+        try:
+            gain, share = (float(x) for x in part.split(":"))
+        except ValueError:
+            raise ValueError(f"take-profit level {part.strip()!r}: write it as gain:share, e.g. 50:25") from None
+        if not (0 < gain <= 10_000 and 0 < share <= 100):  # also refuses nan
+            raise ValueError(f"take-profit level {part.strip()!r}: the gain must be above 0 and the share between 0 and 100")
+        if out and gain <= out[-1][0]:
+            raise ValueError("take-profit levels must go up")
+        out.append([gain, share])
+    if len(out) > MAX_TP_LEVELS:
+        raise ValueError(f"at most {MAX_TP_LEVELS} take-profit levels")
+    if sum(share for _, share in out) > 100:
+        raise ValueError("take-profit levels sell more than 100% of the position")
+    return out
+
+
 class TradingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: TradingMode = TradingMode.PAPER
     autonomous: bool = True  # False = pipeline analyses but never opens positions
+
+    # --- Basic mode: the only trading settings used while settings_mode is BASIC (see effective_config) ---
+    settings_mode: SettingsMode = SettingsMode.ADVANCED
+    basic_mode: BasicMode = BasicMode.SNIPE
+    basic_buy_sol: float = Field(0.05, gt=0, le=10)
+    basic_take_profit_pct: float = Field(25.0, ge=1, le=500)
+    basic_stop_loss_pct: float = Field(12.0, ge=1, le=50)
+    basic_max_open_positions: int = Field(2, ge=1, le=20)
+
+    # --- amounts in SOL, for both strategies (0 = off: the % / $ settings below decide) ---
+    buy_amount_sol: float = Field(0.0, ge=0, le=100)  # replaces position % and max position $
+    max_total_exposure_sol: float = Field(0.0, ge=0)
+    daily_loss_limit_sol: float = Field(0.0, ge=0)  # today's trading loss, closed and open: reaching it stops all buying
+    tp_levels: str = ""  # "50:25, 100:50" replaces the single take-profit; what is left rides the trailing stop
+    buy_retries: int = Field(1, ge=0, le=5)  # only after an attempt that provably did not go through
+
+    @field_validator("tp_levels")
+    @classmethod
+    def _tp_levels(cls, v: str) -> str:
+        return ", ".join(f"{g:g}:{s:g}" for g, s in parse_tp_levels(v))
 
     # analyst thresholds
     min_score: float = Field(80, ge=0, le=100)
@@ -306,6 +360,59 @@ class ConfigPatch(BaseModel):
     """Partial update; nested dicts are merged."""
     model_config = ConfigDict(extra="forbid")
     values: dict
+
+
+# kept from the saved settings in Basic mode: how the bot runs, not how it trades
+OPERATIONAL_KEYS = frozenset({
+    "mode", "autonomous", "emergency_action", "min_sol_reserve", "paper_starting_balance_usd", "paper_extra_slippage_bps",
+    "network_fee_lamports", "paper_execution_delay_ms", "paper_swap_failure_pct", "scan_interval_seconds", "monitor_interval_seconds",
+    "max_candidates_per_scan", "discovery_new_pool_pages", "discovery_queue_max_age_minutes", "discovery_backlog_per_scan",
+    "launch_max_tracked", "stale_data_seconds", "proposal_ttl_seconds",
+})
+BASIC_KEYS = frozenset({"settings_mode", "basic_mode", "basic_buy_sol", "basic_take_profit_pct", "basic_stop_loss_pct",
+                        "basic_max_open_positions"})
+
+
+def effective_config(cfg: TradingConfig) -> TradingConfig:
+    """The settings the bot trades with. ADVANCED: as saved. BASIC: the defaults (safety checks included) plus the few
+    basic_* fields; the saved Advanced values are left alone and come back when the user switches back."""
+    if cfg.settings_mode != SettingsMode.BASIC:
+        return cfg
+    tp, sl, n = cfg.basic_take_profit_pct, cfg.basic_stop_loss_pct, cfg.basic_max_open_positions
+    d = TradingConfig()
+    values = {k: getattr(cfg, k) for k in OPERATIONAL_KEYS | BASIC_KEYS}
+    # the trail only starts just below the target, so the user's own take-profit is what normally closes a trade
+    trail = max(d.trailing_activation_pct, tp * 0.8)
+    values |= {
+        "buy_amount_sol": cfg.basic_buy_sol,
+        "take_profit_pct": tp, "stop_loss_pct": sl, "trailing_activation_pct": trail,
+        "snipe_take_profit_pct": tp, "snipe_stop_loss_pct": sl, "snipe_trailing_activation_pct": trail,
+        "new_pool_take_profit_pct": tp, "new_pool_stop_loss_pct": sl,
+        # the number of positions times the amount is the limit
+        "max_open_positions": n, "max_portfolio_exposure_pct": 100.0, "snipe_max_open_positions": n, "snipe_max_exposure_pct": 100.0,
+        "scalp_dex_min_reward_risk": min(d.scalp_dex_min_reward_risk, tp / sl),  # must not refuse the user's own TP / SL
+    }
+    if cfg.basic_mode == BasicMode.TRADE:
+        values["strategy"] = Strategy.STANDARD
+    else:
+        values["strategy"] = Strategy.SNIPE
+        values["snipe_profiles"] = ([SnipeProfile.PUMP_FUN_EARLY_LAUNCH, SnipeProfile.NEW_POOL] if cfg.basic_mode == BasicMode.SNIPE
+                                    else [SnipeProfile.DEX_SCALPING, SnipeProfile.PUMPSWAP_DEX])
+    return TradingConfig(**values)
+
+
+EXIT_KEYS = ("stop_loss_pct", "take_profit_pct", "trailing_activation_pct", "trailing_distance_pct", "max_hold_minutes",
+             "trailing_exec_buffer_pct", "liquidity_drop_exit_pct", "breakeven_trigger_pct", "stall_exit_minutes", "stall_min_gain_pct")
+
+
+def exit_rules(cfg: TradingConfig, strategy: Strategy | str | None = None, profile: SnipeProfile | str | None = None) -> dict:
+    """The exit side of strategy_params, as stored on a position when it opens: later changes of settings, mode or preset
+    never move the exits of an open trade. `target` is the gain that sells everything (None: the levels do the selling)."""
+    sp = strategy_params(cfg, strategy, profile)
+    levels = parse_tp_levels(cfg.tp_levels)
+    single = [[sp["partial_tp_trigger_pct"], sp["partial_tp_sell_pct"]]] if sp["partial_tp_trigger_pct"] else []
+    return {**{k: sp[k] for k in EXIT_KEYS}, "trailing_volatility_mult": cfg.trailing_volatility_mult,
+            "tp_levels": levels or single, "target": None if levels else sp["take_profit_pct"]}
 
 
 def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
