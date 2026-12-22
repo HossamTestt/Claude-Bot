@@ -71,8 +71,15 @@ class SolanaRpc:
         v = res["value"]
         return str(v["blockhash"]), int(v["lastValidBlockHeight"])
 
-    async def get_signatures_for_address(self, address: str, limit: int = 25) -> list[dict[str, Any]]:
-        res = await self.call("getSignaturesForAddress", [address, {"limit": limit, "commitment": "confirmed"}])
+    async def get_signatures_for_address(self, address: str, limit: int = 25, *, before: str | None = None,
+                                         until: str | None = None) -> list[dict[str, Any]]:
+        """Newest first. `before`: start below this signature (paging back); `until`: stop at this one (exclusive)."""
+        opts: dict[str, Any] = {"limit": limit, "commitment": "confirmed"}
+        if before:
+            opts["before"] = before
+        if until:
+            opts["until"] = until
+        res = await self.call("getSignaturesForAddress", [address, opts])
         return list(res or [])
 
     async def get_block_height(self) -> int:

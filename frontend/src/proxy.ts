@@ -5,8 +5,12 @@
  * bot. Rules:
  * - DASHBOARD_USER + DASHBOARD_PASSWORD set: HTTP Basic auth is required on every page and /api/proxy call.
  *   The password must be at least 12 characters (a short one is treated as not configured).
- * - Not set: the dashboard answers ONLY when DASHBOARD_AUTH_DISABLED=local-only AND the request is addressed to
- *   localhost / 127.0.0.1 / [::1] (start-bot.ps1 sets this and binds the server to 127.0.0.1). Anything else gets 503.
+ * - Not set: the dashboard answers ONLY when DASHBOARD_AUTH_DISABLED=local-only AND DASHBOARD_BIND_HOST is a loopback
+ *   address AND the request is addressed to localhost / 127.0.0.1 / [::1]. Anything else gets 503.
+ *   The Host header is chosen by the client, so on its own it proves nothing: a server listening on 0.0.0.0 would let a
+ *   remote client send "Host: localhost". The proxy cannot see the socket address, so it requires the bind host instead.
+ *   start-bot.ps1 sets DASHBOARD_BIND_HOST from the same value it passes to `next start -H`, so the two cannot differ;
+ *   any other launch (docker, an env file, a manual `npm start`) without it fails closed.
  * - DASHBOARD_REQUIRE_HTTPS=true (public deployments behind a TLS proxy): plain-HTTP requests are refused.
  */
 import { NextRequest, NextResponse } from "next/server";
@@ -16,11 +20,13 @@ export type AuthEnv = {
   DASHBOARD_PASSWORD?: string;
   DASHBOARD_AUTH_DISABLED?: string;
   DASHBOARD_REQUIRE_HTTPS?: string;
+  DASHBOARD_BIND_HOST?: string;
 };
 
 export type AuthResult = "allow" | "challenge" | "misconfigured" | "https_required";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const LOCAL_BIND = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 const MIN_PASSWORD = 12;
 
 function safeEqual(a: string, b: string): boolean {
@@ -41,7 +47,8 @@ export function authDecision(env: AuthEnv, host: string | null, authorization: s
   const user = env.DASHBOARD_USER ?? "";
   const pass = env.DASHBOARD_PASSWORD ?? "";
   if (!user || pass.length < MIN_PASSWORD) {
-    return env.DASHBOARD_AUTH_DISABLED === "local-only" && LOCAL_HOSTS.has(hostName(host)) ? "allow" : "misconfigured";
+    const loopbackOnly = LOCAL_BIND.has((env.DASHBOARD_BIND_HOST ?? "").trim().toLowerCase());
+    return env.DASHBOARD_AUTH_DISABLED === "local-only" && loopbackOnly && LOCAL_HOSTS.has(hostName(host)) ? "allow" : "misconfigured";
   }
   const header = authorization ?? "";
   if (header.startsWith("Basic ")) {
@@ -61,6 +68,7 @@ export function proxy(req: NextRequest) {
     DASHBOARD_PASSWORD: process.env.DASHBOARD_PASSWORD,
     DASHBOARD_AUTH_DISABLED: process.env.DASHBOARD_AUTH_DISABLED,
     DASHBOARD_REQUIRE_HTTPS: process.env.DASHBOARD_REQUIRE_HTTPS,
+    DASHBOARD_BIND_HOST: process.env.DASHBOARD_BIND_HOST,
   };
   const res = authDecision(env, req.headers.get("host"), req.headers.get("authorization"), req.headers.get("x-forwarded-proto"));
   if (res === "allow") return NextResponse.next();

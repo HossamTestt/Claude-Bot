@@ -104,23 +104,28 @@ class ConfigStore:
                 values = _known_fields(deep_merge(TradingConfig().model_dump(mode="json"), t.value))
                 done = int(self.runtime.get("config_version") or 0)
                 applied = list(self.runtime.get("config_migrations") or [])
+                new_entries: list[dict[str, Any]] = []
                 for version, name, fn in CONFIG_MIGRATIONS:
                     if version <= done:
                         continue
                     change = fn(values, t.updated_by or "")
-                    applied.append({"version": version, "name": name, "at": datetime.now(UTC).isoformat(), "change": change})
-                    if change:
-                        self.migration_log.append(f"config migration {version} ({name}): {change}")
+                    new_entries.append({"version": version, "name": name, "at": datetime.now(UTC).isoformat(), "change": change})
                 try:
                     self.trading = TradingConfig.model_validate(values)
                 except Exception as e:  # never silently reset: keep the defaults in memory, leave the saved row untouched
                     self.trading = TradingConfig()
-                    self.migration_log.append(f"saved settings invalid ({type(e).__name__}); running on defaults, saved row kept")
+                    # the migrated values were discarded, so the migrations are NOT recorded as done: they run again
+                    # on the next load, once the saved settings are valid
+                    self.migration_log.append(f"saved settings invalid ({type(e).__name__}); running on defaults, saved row kept, "
+                                              f"{len(new_entries)} config migration(s) left pending")
                 else:
-                    if any(a.get("change") for a in applied[len(self.runtime.get("config_migrations") or []):]):
+                    for m in new_entries:
+                        if m["change"]:
+                            self.migration_log.append(f"config migration {m['version']} ({m['name']}): {m['change']}")
+                    if any(m["change"] for m in new_entries):
                         t.value, t.updated_by = self.trading.model_dump(mode="json"), f"migration:{CONFIG_VERSION}"
-                self.runtime["config_version"] = max(done, CONFIG_VERSION)
-                self.runtime["config_migrations"] = applied[-20:]
+                    self.runtime["config_version"] = max(done, CONFIG_VERSION)
+                    self.runtime["config_migrations"] = [*applied, *new_entries][-20:]
             # automatic presets are retired: mark them so no older code path would ever apply them again
             for key, pid in LEGACY_PRESET_MARKERS.items():
                 self.runtime.setdefault(key, f"{pid}:retired")
@@ -134,7 +139,8 @@ class ConfigStore:
         if preset_id not in PRESETS:
             raise KeyError(preset_id)
         values = {**PRESETS[preset_id]["values"], "mode": TradingMode.PAPER.value}
-        cfg = await self.update_trading(values, f"{by}:preset:{preset_id}")
+        # not "preset:…": migration 1 reads that prefix as an old automatic preset. Who applied it is in runtime["last_preset"]
+        cfg = await self.update_trading(values, f"applied:{preset_id}")
         await self.set_runtime(last_preset={"id": preset_id, "by": by, "at": datetime.now(UTC).isoformat()})
         return cfg
 
@@ -143,6 +149,7 @@ class ConfigStore:
             raise ValueError("LIVE mode can only be enabled through the live-authorization endpoint")
         merged = deep_merge(self.trading.model_dump(mode="json"), patch)
         new = TradingConfig.model_validate(merged)  # raises ValidationError on bad input
+        by = by[:32]  # ConfigEntry.updated_by is String(32): Postgres rejects longer values (SQLite ignores the length)
         async with self.db.session() as s:
             row = await s.get(ConfigEntry, TRADING_KEY)
             if row is None:
@@ -151,6 +158,10 @@ class ConfigStore:
                 row.value = new.model_dump(mode="json")
                 row.updated_by = by
         self.trading = new
+        if new.mode == TradingMode.PAPER and self.runtime.get("live_authorized"):
+            # PAPER always revokes LIVE, whichever path set it (preset, PATCH /config, set_mode); otherwise a later
+            # switch to APPROVAL would silently route approved trades to the live broker
+            await self.set_runtime(live_authorized=False)
         return new
 
     async def set_runtime(self, **kw: Any) -> None:

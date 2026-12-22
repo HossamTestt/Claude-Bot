@@ -23,6 +23,9 @@ class TrackedLaunch:
     seen_at: datetime
     snapshot_price_sol: float | None = None
     snapshot_at: datetime | None = None
+    # the snapshot before the latest roll-forward (in memory only): a re-check inside one window (approval) measures from it
+    prev_snapshot_price_sol: float | None = None
+    prev_snapshot_at: datetime | None = None
     last_eval_at: datetime | None = None
     evaluations: int = 0
     attempts: int = 0  # curve snapshot attempts

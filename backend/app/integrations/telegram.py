@@ -565,7 +565,7 @@ class TelegramBot(SettingsMenu):
         return a
 
     async def cmd_check(self, chat_id: int, args: list[str]) -> None:
-        from app.engine.manual import default_size_usd, describe
+        from app.engine.manual import default_size_usd, describe, max_size_usd
 
         if not args:
             raise ValueError("الصيغة: /check عنوان_العملة (أو ابعت العنوان في رسالة عادية)")
@@ -573,7 +573,8 @@ class TelegramBot(SettingsMenu):
         size = await default_size_usd(self.sup, a.profile)
         kb: list[list[tuple[str, str]]] = []
         if a.can_buy:
-            amounts = sorted({round(size, 2), 10.0, 25.0, 50.0})[:4]
+            cap = max_size_usd(self.sup, a.profile)
+            amounts = sorted({round(size, 2), *(x for x in (10.0, 25.0, 50.0) if x <= cap)})[:4]
             live = (self.sup.execution_broker() or self.sup.svc.paper_broker).mode == "LIVE"
             kb.append([((f"💸 اشتري ${x:g}" if live else f"🟢 اشتري ${x:g}"), f"mb:{a.mint[:12]}:{x:g}") for x in amounts])
             kb.append([("🎯 راقبها واشتري لما الإشارة تيجي", f"mb:{a.mint[:12]}:watch")])

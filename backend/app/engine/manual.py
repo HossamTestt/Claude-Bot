@@ -91,6 +91,10 @@ async def default_size_usd(sup: Supervisor, profile: SnipeProfile) -> float:
     return max(1.0, min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"]))
 
 
+def max_size_usd(sup: Supervisor, profile: SnipeProfile) -> float:
+    return float(strategy_params(sup.cfg, Strategy.SNIPE, profile)["max_position_usd"])
+
+
 async def analyze_mint(sup: Supervisor, mint: str) -> Analysis:
     from solders.pubkey import Pubkey
 
@@ -166,6 +170,35 @@ def describe(a: Analysis, size_usd: float) -> str:
     return "\n".join(lines)
 
 
+def manual_limit_issue(sup: Supervisor, a: Analysis, size_usd: float, pf: Any) -> str | None:
+    """The risk limits a manual buy must respect. A manual buy waives the profile's entry rules (the user's own pick),
+    never the position, exposure, daily-trade or breaker limits. Returns the reason to refuse, or None."""
+    cfg = sup.cfg
+    sp = strategy_params(cfg, Strategy.SNIPE, a.profile)
+    prof = a.profile.value
+    breaker = sup.svc.risk.check_circuit_breakers(pf, cfg)
+    if breaker:
+        return f"التداول متوقف بسبب حد المخاطرة: {breaker}"
+    if size_usd > sp["max_position_usd"]:
+        return f"أقصى مبلغ للصفقة الواحدة ${sp['max_position_usd']:,.2f} (من الإعدادات)."
+    if a.mint in pf.held_mints:
+        return "عندك صفقة مفتوحة على العملة دي بالفعل."
+    if pf.open_positions >= int(sp["max_open_positions"]):
+        return f"وصلت لأقصى عدد صفقات مفتوحة ({int(sp['max_open_positions'])})."
+    prof_cap = cfg.snipe_profile_max_open.get(prof)
+    if prof_cap is not None and pf.profile_open.get(prof, 0) >= prof_cap:
+        return f"وصلت لأقصى عدد صفقات مفتوحة لـ {prof} ({prof_cap})."
+    if pf.trades_today >= cfg.max_daily_trades:
+        return f"وصلت لحد الصفقات اليومي ({cfg.max_daily_trades})."
+    room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd
+    prof_exp = cfg.snipe_profile_max_exposure_pct.get(prof)
+    if prof_exp is not None:
+        room = min(room, pf.equity_usd * prof_exp / 100 - pf.profile_exposure_usd.get(prof, 0.0))
+    if size_usd > room:
+        return f"المبلغ يتخطى حد التعرّض للمحفظة (المتاح ${max(0.0, room):,.2f})."
+    return None
+
+
 async def manual_buy(sup: Supervisor, a: Analysis, size_usd: float, by: str = "TELEGRAM") -> dict[str, Any]:
     """Open a position on an analysed coin. Raises ValueError with a plain reason when it must not happen."""
     cfg = sup.cfg
@@ -185,6 +218,9 @@ async def manual_buy(sup: Supervisor, a: Analysis, size_usd: float, by: str = "T
         raise ValueError("أقل مبلغ 1 دولار.")
     if size_usd > pf.cash_usd:
         raise ValueError(f"الكاش المتاح ${pf.cash_usd:,.2f} بس.")
+    limit = manual_limit_issue(sup, a, size_usd, pf)
+    if limit:
+        raise ValueError(limit)
     async with sup.svc.db.session() as s:
         tok = (await s.execute(select(Token).where(Token.mint == a.mint))).scalars().first()
         if tok is not None:

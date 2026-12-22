@@ -369,49 +369,127 @@ class FundsManager:
                 fixed += 1
         return fixed
 
+    DEPOSIT_PAGE = 1000  # RPC maximum per getSignaturesForAddress call
+    DEPOSIT_MAX_PAGES = 10  # bounds one scan; a longer backlog is kept as a backfill window and finished on later scans
+    DEPOSIT_CURSOR_KEY = "deposit_scan_cursor"  # newest signature up to which everything has been processed
+    DEPOSIT_BACKFILL_KEY = "deposit_scan_backfill"  # unread gaps: [{"before": sig, "until": sig | None}], oldest last
+
     async def scan_deposits(self) -> int:
-        """Detect SOL transferred into the bot wallet and record it. Returns the number of new deposits."""
+        """Detect SOL transferred into the bot wallet and record it. Returns the number of new deposits.
+        Reads every transaction since the last fully processed one (cursor saved across restarts), paging back with
+        `before`/`until` instead of reading only the latest 25: a deposit buried under many swaps (busy LIVE trading,
+        a restart, an RPC outage) is still found. The first scan ever reads only the newest 25 (old history is not replayed)."""
         addr = self.address
         if not addr:
             return 0
-        sigs = await self.rpc.get_signatures_for_address(addr, 25)
+        rt = self.config.runtime
+        cursor: str | None = rt.get(self.DEPOSIT_CURSOR_KEY)
+        backfill: list[dict[str, Any]] = [dict(w) for w in rt.get(self.DEPOSIT_BACKFILL_KEY) or []]
+        budget = self.DEPOSIT_MAX_PAGES
         recorded = 0
-        for item in reversed(sigs):  # oldest first
-            sig = item.get("signature")
-            if not sig or item.get("err") is not None or sig in self._seen:
+
+        # ---- forward: everything newer than the cursor, newest page first
+        sigs: list[dict[str, Any]] = []
+        complete = True
+        if cursor is None:
+            sigs = await self.rpc.get_signatures_for_address(addr, 25)
+        else:
+            before: str | None = None
+            while True:
+                page = await self.rpc.get_signatures_for_address(addr, self.DEPOSIT_PAGE, before=before, until=cursor)
+                budget -= 1
+                sigs.extend(page)
+                if len(page) < self.DEPOSIT_PAGE:
+                    break
+                before = page[-1].get("signature")
+                if budget <= 0 or not before:
+                    complete = False
+                    break
+        new_cursor = cursor
+        contiguous = True  # the cursor only advances over signatures processed in order, oldest first
+        for item in reversed(sigs):
+            if not item.get("signature"):
                 continue
-            async with self.db.session() as s:
-                known = await s.scalar(select(FundTransfer.id).where(FundTransfer.signature == sig))
-            if known is not None:
-                self._seen.add(sig)
+            done = await self._process_signature(addr, item)
+            if done is None:
+                contiguous = False  # not indexed yet: read again next scan, so the cursor must not pass it
                 continue
-            tx = await self.rpc.get_transaction(sig)
-            if not tx:
-                continue  # not indexed yet; try again next scan
-            self._seen.add(sig)
-            transfers = incoming_sol_transfers(tx, addr)
-            if not transfers:
-                continue
-            total = sum(v for _, v in transfers)
-            sender = max(transfers, key=lambda t: t[1])[0]
-            bt = item.get("blockTime")
-            when = datetime.fromtimestamp(bt, UTC) if bt else datetime.now(UTC)
-            try:
-                await self._record(FundTransfer(kind="DEPOSIT", status="CONFIRMED", amount_lamports=total, counterparty=sender, signature=sig,
-                                                actor="CHAIN", block_time=when))
-            except IntegrityError:
-                continue
-            recorded += 1
-            await self.logger.log("INFO", "FUNDS", "deposit_detected", f"Deposit detected: {sol(total):.6f} SOL from {sender}", {"signature": sig, "amount_sol": sol(total)})
-            if when >= self._started_at - timedelta(minutes=10):  # don't spam alerts for old history on first scan
-                try:
-                    bal = f"\nالرصيد: {sol(await self.rpc.get_balance_lamports(addr)):.6f} SOL"
-                except Exception:
-                    bal = ""
-                self._emit(f"💰 إيداع جديد: {sol(total):.6f} SOL{bal}")
+            recorded += done
+            if contiguous:
+                new_cursor = item["signature"]
+        if not complete and new_cursor != cursor:
+            # signatures between the old cursor and the oldest one read here were not reached: remember the gap
+            backfill.append({"before": sigs[-1]["signature"], "until": cursor})
+            await self.logger.log("WARNING", "FUNDS", "deposit_scan_backlog",
+                                  f"More than {len(sigs)} wallet transactions since the last deposit scan; reading the rest over the next scans",
+                                  {"cursor": cursor})
+
+        # ---- backfill: drain remembered gaps with what is left of this scan's page budget
+        while backfill and budget > 0:
+            w = backfill[0]
+            page = await self.rpc.get_signatures_for_address(addr, self.DEPOSIT_PAGE, before=w["before"], until=w.get("until"))
+            budget -= 1
+            ok = True
+            for item in reversed(page):
+                if not item.get("signature"):
+                    continue
+                done = await self._process_signature(addr, item)
+                if done is None:
+                    ok = False
+                    continue
+                recorded += done
+            if not ok:
+                break  # retry this page next scan (already-recorded deposits are skipped by signature)
+            if len(page) < self.DEPOSIT_PAGE or not page[-1].get("signature"):
+                backfill.pop(0)  # reached the window's old end
+            else:
+                w["before"] = page[-1]["signature"]
+
+        patch: dict[str, Any] = {}
+        if new_cursor and new_cursor != cursor:
+            patch[self.DEPOSIT_CURSOR_KEY] = new_cursor
+        if backfill != (rt.get(self.DEPOSIT_BACKFILL_KEY) or []):
+            patch[self.DEPOSIT_BACKFILL_KEY] = backfill
+        if patch:
+            await self.config.set_runtime(**patch)
         if len(self._seen) > 5000:
             self._seen.clear()
         return recorded
+
+    async def _process_signature(self, addr: str, item: dict[str, Any]) -> int | None:
+        """1 if a new deposit was recorded, 0 if the transaction is processed and holds none, None to retry later."""
+        sig = item["signature"]
+        if item.get("err") is not None or sig in self._seen:
+            return 0
+        async with self.db.session() as s:
+            known = await s.scalar(select(FundTransfer.id).where(FundTransfer.signature == sig))
+        if known is not None:
+            self._seen.add(sig)
+            return 0
+        tx = await self.rpc.get_transaction(sig)
+        if not tx:
+            return None
+        self._seen.add(sig)
+        transfers = incoming_sol_transfers(tx, addr)
+        if not transfers:
+            return 0
+        total = sum(v for _, v in transfers)
+        sender = max(transfers, key=lambda t: t[1])[0]
+        bt = item.get("blockTime")
+        when = datetime.fromtimestamp(bt, UTC) if bt else datetime.now(UTC)
+        try:
+            await self._record(FundTransfer(kind="DEPOSIT", status="CONFIRMED", amount_lamports=total, counterparty=sender, signature=sig,
+                                            actor="CHAIN", block_time=when))
+        except IntegrityError:
+            return 0
+        await self.logger.log("INFO", "FUNDS", "deposit_detected", f"Deposit detected: {sol(total):.6f} SOL from {sender}", {"signature": sig, "amount_sol": sol(total)})
+        if when >= self._started_at - timedelta(minutes=10):  # don't spam alerts for old history on first scan
+            try:
+                bal = f"\nالرصيد: {sol(await self.rpc.get_balance_lamports(addr)):.6f} SOL"
+            except Exception:
+                bal = ""
+            self._emit(f"💰 إيداع جديد: {sol(total):.6f} SOL{bal}")
+        return 1
 
     async def housekeeping(self) -> None:
         """Called periodically by the Supervisor."""

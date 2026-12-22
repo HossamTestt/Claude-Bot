@@ -10,12 +10,19 @@ describe("dashboard auth (fail closed)", () => {
   });
 
   it("local-only mode answers only requests addressed to this computer", () => {
-    const env = { DASHBOARD_AUTH_DISABLED: "local-only" };
+    const env = { DASHBOARD_AUTH_DISABLED: "local-only", DASHBOARD_BIND_HOST: "127.0.0.1" };
     expect(authDecision(env, "localhost:3000", null, null)).toBe("allow");
     expect(authDecision(env, "127.0.0.1:3000", null, null)).toBe("allow");
     expect(authDecision(env, "[::1]:3000", null, null)).toBe("allow");
     expect(authDecision(env, "192.168.1.20:3000", null, null)).toBe("misconfigured");
     expect(authDecision(env, "bot.example.com", null, null)).toBe("misconfigured");
+  });
+
+  it("local-only mode refuses a spoofed Host header unless the server is bound to loopback", () => {
+    // DASHBOARD_AUTH_DISABLED=local-only in an env file while listening on 0.0.0.0: "Host: localhost" from a remote client
+    expect(authDecision({ DASHBOARD_AUTH_DISABLED: "local-only" }, "localhost:3000", null, null)).toBe("misconfigured");
+    expect(authDecision({ DASHBOARD_AUTH_DISABLED: "local-only", DASHBOARD_BIND_HOST: "0.0.0.0" }, "localhost", null, null)).toBe("misconfigured");
+    expect(authDecision({ DASHBOARD_AUTH_DISABLED: "local-only", DASHBOARD_BIND_HOST: "::1" }, "[::1]:3000", null, null)).toBe("allow");
   });
 
   it("requires the right credentials and a 12+ character password", () => {

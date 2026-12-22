@@ -66,8 +66,13 @@ class FakeRpc:
     async def get_block_height(self) -> int:
         return self.block_height
 
-    async def get_signatures_for_address(self, address: str, limit: int = 25) -> list[dict[str, Any]]:
-        return self.sigs
+    async def get_signatures_for_address(self, address: str, limit: int = 25, *, before: str | None = None,
+                                         until: str | None = None) -> list[dict[str, Any]]:
+        """Like the RPC: newest first, starting below `before`, stopping at `until` (exclusive), at most `limit`."""
+        names = [x["signature"] for x in self.sigs]
+        lo = names.index(before) + 1 if before in names else 0
+        hi = names.index(until) if until in names else len(names)
+        return self.sigs[lo:hi][:limit]
 
     async def get_transaction(self, sig: str) -> dict[str, Any] | None:
         return self.txs.get(sig)
@@ -376,3 +381,42 @@ async def test_paper_mode_ignores_transfers(db):
     async with db.session() as s:
         pf, _ = await portfolio_state(s, "PAPER", 1000.0, 10, sol_price_usd=100.0)
         assert pf.daily_drawdown_pct == 0 and pf.day_start_equity_usd == 1000.0
+
+
+def _transfer_tx(addr: str, lamports: int) -> dict[str, Any]:
+    return {"meta": {"err": None, "innerInstructions": []}, "transaction": {"message": {"instructions": [
+        {"program": "system", "parsed": {"type": "transfer", "info": {"source": SENDER, "destination": addr, "lamports": lamports}}}]}}}
+
+
+def _swap_tx() -> dict[str, Any]:
+    return {"meta": {"err": None, "innerInstructions": []}, "transaction": {"message": {"instructions": []}}}
+
+
+@pytest.mark.asyncio
+async def test_deposit_buried_under_more_than_25_transactions_is_still_found(funds):
+    funds.rpc.sigs = [{"signature": "start", "err": None, "blockTime": 1}]
+    funds.rpc.txs = {"start": _swap_tx()}
+    assert await funds.scan_deposits() == 0  # first scan sets the cursor
+    swaps = [{"signature": f"swap{i}", "err": None, "blockTime": 2} for i in range(40)]
+    funds.rpc.sigs = [*swaps, {"signature": "dep", "err": None, "blockTime": 2}, *funds.rpc.sigs]  # newest first
+    funds.rpc.txs.update({x["signature"]: _swap_tx() for x in swaps})
+    funds.rpc.txs["dep"] = _transfer_tx(funds.address, SOL)
+    assert await funds.scan_deposits() == 1
+    assert funds.config.runtime["deposit_scan_cursor"] == "swap0"
+
+
+@pytest.mark.asyncio
+async def test_backlog_longer_than_one_scan_is_finished_on_the_next_scans(funds):
+    funds.DEPOSIT_PAGE, funds.DEPOSIT_MAX_PAGES = 5, 2  # 10 signatures per scan
+    funds.rpc.sigs = [{"signature": "start", "err": None, "blockTime": 1}]
+    funds.rpc.txs = {"start": _swap_tx()}
+    await funds.scan_deposits()
+    swaps = [{"signature": f"swap{i}", "err": None, "blockTime": 2} for i in range(23)]
+    funds.rpc.sigs = [*swaps, {"signature": "dep", "err": None, "blockTime": 2}, *funds.rpc.sigs]
+    funds.rpc.txs.update({x["signature"]: _swap_tx() for x in swaps})
+    funds.rpc.txs["dep"] = _transfer_tx(funds.address, SOL)
+    found = 0
+    for _ in range(4):
+        found += await funds.scan_deposits()
+    assert found == 1  # the deposit next to the old cursor was reached through the backfill window
+    assert funds.config.runtime["deposit_scan_backfill"] == []

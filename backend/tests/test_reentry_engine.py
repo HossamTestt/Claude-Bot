@@ -159,3 +159,62 @@ async def test_stale_saved_setting_does_not_reset_the_config(db):
     assert store.trading.max_open_positions == 7
 
 
+
+
+@pytest.mark.asyncio
+async def test_switching_to_paper_by_any_path_revokes_live(db):
+    from app.schemas.config import PHASE2_REFERENCE_ID
+
+    store = ConfigStore(db)
+    await store.load()
+    await store.set_runtime(live_authorized=True)
+    await store.apply_preset(PHASE2_REFERENCE_ID, "test")  # a later switch to APPROVAL must not route trades to the live broker
+    assert store.trading.mode == "PAPER" and not store.runtime["live_authorized"]
+    await store.update_trading({"mode": "APPROVAL"}, "test")
+    await store.set_runtime(live_authorized=True)
+    await store.update_trading({"max_position_usd": 12}, "test")  # a change that keeps APPROVAL leaves LIVE alone
+    assert store.runtime["live_authorized"]
+    await store.update_trading({"mode": "PAPER"}, "test")
+    assert not store.runtime["live_authorized"]
+
+
+@pytest.mark.asyncio
+async def test_preset_marker_fits_the_column_and_is_not_read_as_an_automatic_preset(db):
+    from app.db.models import ConfigEntry
+    from app.engine.config_store import TRADING_KEY
+    from app.schemas.config import PRESETS
+
+    store = ConfigStore(db)
+    await store.load()
+    for pid in PRESETS:
+        await store.apply_preset(pid, "TELEGRAM")
+        async with db.session() as s:
+            by = (await s.get(ConfigEntry, TRADING_KEY)).updated_by
+        assert len(by) <= 32 and not by.startswith("preset:")  # Postgres String(32); "preset:" means an old automatic preset
+    await store.update_trading({"max_position_usd": 11}, "x" * 50)
+    async with db.session() as s:
+        assert len((await s.get(ConfigEntry, TRADING_KEY)).updated_by) == 32
+
+
+@pytest.mark.asyncio
+async def test_migrations_stay_pending_while_saved_settings_are_invalid(db):
+    from app.db.models import ConfigEntry
+    from app.engine.config_store import RUNTIME_KEY, TRADING_KEY
+
+    store = ConfigStore(db)
+    await store.load()
+    async with db.session() as s:
+        row = await s.get(ConfigEntry, TRADING_KEY)
+        row.value = {**row.value, "max_position_usd": -5}  # one value newer bounds reject
+        rt = await s.get(ConfigEntry, RUNTIME_KEY)
+        rt.value = {**rt.value, "config_version": 0, "config_migrations": []}
+    store = ConfigStore(db)
+    await store.load()
+    assert any("invalid" in m for m in store.migration_log)
+    assert store.runtime["config_version"] == 0 and store.runtime["config_migrations"] == []  # not recorded as done
+    async with db.session() as s:
+        row = await s.get(ConfigEntry, TRADING_KEY)
+        row.value = {**row.value, "max_position_usd": 10}  # the user fixes the bad value
+    store = ConfigStore(db)
+    await store.load()
+    assert store.runtime["config_version"] >= 2 and len(store.runtime["config_migrations"]) == 2  # now they run

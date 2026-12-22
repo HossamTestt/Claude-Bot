@@ -42,7 +42,7 @@ if ($dashHost -ne "127.0.0.1" -and $authMode -eq "local-only") {
     throw "DASHBOARD_HOST=$dashHost opens the dashboard to the network: set DASHBOARD_USER and DASHBOARD_PASSWORD first."
 }
 Start-Process powershell -WorkingDirectory $frontend -ArgumentList "-NoExit", "-Command",
-    "`$Host.UI.RawUI.WindowTitle='GROK BOT dashboard'; `$env:DASHBOARD_AUTH_DISABLED='$authMode'; npm start -- -p 3000 -H $dashHost"
+    "`$Host.UI.RawUI.WindowTitle='GROK BOT dashboard'; `$env:DASHBOARD_AUTH_DISABLED='$authMode'; `$env:DASHBOARD_BIND_HOST='$dashHost'; npm start -- -p 3000 -H $dashHost"
 
 Write-Host ""
 Write-Host "Backend:   http://127.0.0.1:8000/health"

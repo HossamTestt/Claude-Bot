@@ -1,7 +1,7 @@
 """PUMP_FUN_EARLY_LAUNCH: on-chain bonding-curve data, observation window, launch-specific filters."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from solders.pubkey import Pubkey
@@ -257,6 +257,8 @@ async def test_min_market_cap_rejects_small_and_accepts_big_enough(supervisor, m
     t = supervisor.launches.launches[la.mint]
     t.last_eval_at = None
     t.snapshot_at -= timedelta(seconds=61)
+    la.sol_bought = 13.0  # momentum is measured over this window, from the price at the last evaluation
+    market.sync_launch(la)
     assert (await supervisor.scan_cycle())["entries"] == 1, t.notes
 
 
@@ -342,7 +344,8 @@ async def test_expired_or_removed_pick_stops_being_tracked(supervisor, market, d
 async def test_manual_check_reads_a_curve_coin_and_buys_it_with_the_launch_profile(supervisor, market, db):
     from app.engine.manual import analyze_mint, manual_buy
 
-    await snipe(supervisor, early_min_age_minutes=5, early_min_market_cap_usd=100_000_000)  # the bot itself would never take it
+    await snipe(supervisor, early_min_age_minutes=5, early_min_market_cap_usd=100_000_000,  # the bot itself would never take it
+                snipe_max_position_usd=20)
     la = market.add_launch(new_launch())
     la.sol_bought = 12.0
     market.sync_launch(la)
@@ -370,3 +373,82 @@ async def test_manual_buy_is_blocked_when_the_coin_cannot_be_exited(supervisor, 
     with pytest.raises(ValueError, match="مينفعش"):
         await manual_buy(supervisor, blocked, 10.0)
     assert await positions(db) == []
+
+
+@pytest.mark.asyncio
+async def test_manual_buy_respects_position_size_and_held_limits(supervisor, market, db):
+    from app.engine.manual import analyze_mint, manual_buy
+
+    await snipe(supervisor, snipe_max_position_usd=10, snipe_max_exposure_pct=100)
+    la = market.add_launch(new_launch())
+    la.sol_bought = 12.0
+    market.sync_launch(la)
+    a = await analyze_mint(supervisor, la.mint)
+    with pytest.raises(ValueError, match="أقصى مبلغ"):  # a mistyped /buy <mint> 2000 must not open a $2000 position
+        await manual_buy(supervisor, a, 2000.0)
+    assert await positions(db) == []
+    assert (await manual_buy(supervisor, a, 10.0))["ok"]
+    a = await analyze_mint(supervisor, la.mint)
+    with pytest.raises(ValueError, match="بالفعل"):  # no duplicate position on a coin already held
+        await manual_buy(supervisor, a, 10.0)
+    assert len(await positions(db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_buy_respects_max_open_positions(supervisor, market, db):
+    from app.engine.manual import analyze_mint, manual_buy
+
+    await snipe(supervisor, snipe_max_open_positions=1, snipe_max_exposure_pct=100)
+    first, second = market.add_launch(new_launch()), market.add_launch(new_launch())
+    for la in (first, second):
+        la.sol_bought = 12.0
+        market.sync_launch(la)
+    assert (await manual_buy(supervisor, await analyze_mint(supervisor, first.mint), 5.0))["ok"]
+    with pytest.raises(ValueError, match="أقصى عدد"):
+        await manual_buy(supervisor, await analyze_mint(supervisor, second.mint), 5.0)
+
+
+@pytest.mark.asyncio
+async def test_exit_data_for_many_curve_positions_takes_one_timeout_not_one_per_position(supervisor, monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    async def slow(*_a, **_k):
+        await asyncio.sleep(10)
+
+    supervisor.EXIT_DATA_TIMEOUT_S = 0.2
+    supervisor.sol_price, supervisor.sol_price_at = 150.0, datetime.now(UTC)
+    supervisor.svc.pumpfun = SimpleNamespace(curve=slow)
+    monkeypatch.setattr(supervisor.svc.jupiter, "quote", slow)
+    monkeypatch.setattr(supervisor.svc.dex, "pairs_for_mints", slow)
+    pos = [SimpleNamespace(id=i, qty_raw="1000000", decimals=6, mode="PAPER", profile=SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value,
+                           token=SimpleNamespace(mint=f"mint{i}")) for i in range(5)]
+    t0 = time.monotonic()
+    exec_px, liq = await supervisor._snipe_exit_data(pos)
+    assert time.monotonic() - t0 < 0.6  # was 5 curve reads + 1 DexScreener call in sequence: ~6 timeouts
+    assert exec_px == {} and liq == {}  # nothing invented when every source is slow
+
+
+@pytest.mark.asyncio
+async def test_momentum_is_measured_over_the_last_window_not_since_first_sighting(supervisor, market, db):
+    await snipe(supervisor, early_min_momentum_pct=3, early_max_momentum_pct=8)
+    la = market.add_launch(new_launch())
+    announce(supervisor, la)
+    res = await observe(supervisor, market, la, sol_after=11.0)  # flat: rejected, re-checked later
+    assert res["entries"] == 0
+    t = supervisor.launches.launches[la.mint]
+    first_px = t.snapshot_price_sol
+    assert t.prev_snapshot_at is not None and t.snapshot_at > t.prev_snapshot_at  # rolled forward at this evaluation
+    # a slow climb (each window under the +3% minimum, so rejected), then one window inside +3..8%:
+    # measured from first sighting the total is over +8% ("too extended"); per window it is a valid entry
+    for sol in (11.4, 11.8, 12.2, 12.6, 13.5):
+        t.snapshot_at -= timedelta(seconds=61)
+        t.last_eval_at -= timedelta(seconds=61)
+        la.sol_bought = sol
+        market.sync_launch(la)
+        res = await supervisor.scan_cycle()
+        if res["entries"]:
+            break
+    assert res["entries"] == 1, t.notes
+    assert t.snapshot_price_sol / first_px > 1.08  # price at entry vs first sighting: the old code rejected this as too extended

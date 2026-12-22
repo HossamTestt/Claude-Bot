@@ -751,8 +751,11 @@ class Supervisor(BaseAgent):
                 await queue.save_launch_state(self.launches.state())
         return out
 
-    async def _observe_launch(self, t: TrackedLaunch, sol_usd: float, size_usd: float) -> tuple[LaunchObservation | None, str | None]:
-        """Curve first (1 RPC read); trades and holders (dozens of reads) only if the curve checks pass."""
+    async def _observe_launch(self, t: TrackedLaunch, sol_usd: float, size_usd: float,
+                              roll_snapshot: bool = False) -> tuple[LaunchObservation | None, str | None]:
+        """Curve first (1 RPC read); trades and holders (dozens of reads) only if the curve checks pass.
+        Momentum always covers about one observation window: a scan evaluation (roll_snapshot) moves the snapshot to the
+        current price, so a launch re-checked minutes or hours later is not judged on its whole climb since first sighting."""
         chain = self.svc.pumpfun
         cfg = self.cfg
         now = datetime.now(UTC)
@@ -763,8 +766,15 @@ class Supervisor(BaseAgent):
         if curve is None:
             return None, "bonding-curve account not found"
         creator = curve.creator or t.creator_hint
-        momentum = (curve.price_sol / t.snapshot_price_sol - 1) * 100 if (t.snapshot_price_sol and curve.price_sol) else None
-        observed = (now - t.snapshot_at).total_seconds() if t.snapshot_at else 0.0
+        base_px, base_at = t.snapshot_price_sol, t.snapshot_at
+        if (base_at is not None and (now - base_at).total_seconds() < cfg.early_observation_seconds
+                and t.prev_snapshot_at is not None and t.prev_snapshot_price_sol):
+            base_px, base_at = t.prev_snapshot_price_sol, t.prev_snapshot_at  # re-check right after an evaluation (approval)
+        momentum = (curve.price_sol / base_px - 1) * 100 if (base_px and curve.price_sol) else None
+        observed = (now - base_at).total_seconds() if base_at else 0.0
+        if roll_snapshot and curve.price_sol and not curve.complete:
+            t.prev_snapshot_price_sol, t.prev_snapshot_at = t.snapshot_price_sol, t.snapshot_at
+            t.snapshot_price_sol, t.snapshot_at = curve.price_sol, now
         quick = LaunchObservation(mint=t.mint, curve=curve, flow=None, holders=None, creator=creator,
                                   age_minutes=(now - t.seen_at).total_seconds() / 60, momentum_pct=momentum, observed_seconds=observed,
                                   sol_price_usd=sol_usd, activity_checked=False)
@@ -800,11 +810,12 @@ class Supervisor(BaseAgent):
                         pair_created_at=created, pair_address=obs.curve.address, dex_id="pumpfun", quote_symbol="SOL")
         return Candidate(mint=t.mint, symbol=t.symbol, name=t.name, discovery_source="pumpportal_create", market=md, signals=["early_launch"])
 
-    async def _launch_issues(self, t: TrackedLaunch, size_usd: float) -> tuple[list[str], str, Candidate | None, SecurityReport | None]:
+    async def _launch_issues(self, t: TrackedLaunch, size_usd: float,
+                             roll_snapshot: bool = False) -> tuple[list[str], str, Candidate | None, SecurityReport | None]:
         """All PUMP_FUN_EARLY_LAUNCH rules: on-chain observation + mint/freeze authority + price cross-check."""
         cfg = self.cfg
         sol = await self.get_sol_price()
-        obs, err = await self._observe_launch(t, sol, size_usd)
+        obs, err = await self._observe_launch(t, sol, size_usd, roll_snapshot)
         if obs is None:
             return [err or "observation failed"], "", None, None
         issues, summary = evaluate_launch(obs, cfg, size_usd, t.pinned)
@@ -844,7 +855,7 @@ class Supervisor(BaseAgent):
         pf, _ = await self._portfolio(broker.mode if broker else cfg.mode.value)
         sp = strategy_params(cfg, Strategy.SNIPE, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
         size = max(1.0, min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"]))
-        issues, summary, c, sec = await self._launch_issues(t, size)
+        issues, summary, c, sec = await self._launch_issues(t, size, roll_snapshot=True)
         if c is None or sec is None:
             out["rejected"] += 1
             if t.evaluations >= 3 and not t.pinned:
@@ -1199,16 +1210,22 @@ class Supervisor(BaseAgent):
         liq: dict[int, float] = {}
         if not positions:
             return exec_px, liq
+        t = self.EXIT_DATA_TIMEOUT_S
         try:
-            sol = await self.get_sol_price()
+            sol = await asyncio.wait_for(self.get_sol_price(), t)
         except Exception:
             return exec_px, liq
+        # Everything below runs concurrently under one timeout each, so a slow API costs at most EXIT_DATA_TIMEOUT_S
+        # per monitor cycle however many positions are open: nothing may delay a stop.
+        curve_positions = [p for p in positions
+                           if p.profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value and self.svc.pumpfun is not None]
+        curves: dict[int, Any] = {}
 
         async def executable(p: Position) -> None:
             qty = int(p.qty_raw)
             tokens = qty / 10**p.decimals
             try:
-                q = await asyncio.wait_for(self.svc.jupiter.quote(p.token.mint, SOL_MINT, qty, cfg.max_slippage_bps), self.EXIT_DATA_TIMEOUT_S)
+                q = await asyncio.wait_for(self.svc.jupiter.quote(p.token.mint, SOL_MINT, qty, cfg.max_slippage_bps), t)
                 out = int(q["outAmount"])
             except Exception:
                 return
@@ -1218,28 +1235,29 @@ class Supervisor(BaseAgent):
             if tokens > 0 and usd > 0:
                 exec_px[p.id] = usd / tokens
 
-        await asyncio.gather(*(executable(p) for p in positions))
-        dex_mints: set[str] = set()
-        for p in positions:
-            if p.profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value and self.svc.pumpfun is not None:
-                try:
-                    curve = await asyncio.wait_for(self.svc.pumpfun.curve(p.token.mint), self.EXIT_DATA_TIMEOUT_S)
-                except Exception:
-                    curve = None
-                if curve is not None and not curve.complete:
-                    liq[p.id] = curve.real_sol * sol
-                    continue
-            dex_mints.add(p.token.mint)
-        if dex_mints:
+        async def curve(p: Position) -> None:
             try:
-                pairs = await asyncio.wait_for(self.svc.dex.pairs_for_mints(sorted(dex_mints)), self.EXIT_DATA_TIMEOUT_S)
+                curves[p.id] = await asyncio.wait_for(self.svc.pumpfun.curve(p.token.mint), t)
             except Exception:
-                pairs = {}
-            for p in positions:
-                if p.id not in liq and p.token.mint in pairs:
-                    lv = parse_pair(pairs[p.token.mint]).liquidity_usd
-                    if lv is not None:
-                        liq[p.id] = lv
+                pass
+
+        async def dex_pairs() -> dict[str, Any]:
+            # every mint is asked for up front (one batched call), so a curve that turns out complete or unreadable
+            # still gets pool liquidity without a second, sequential round trip
+            try:
+                return await asyncio.wait_for(self.svc.dex.pairs_for_mints(sorted({p.token.mint for p in positions})), t)
+            except Exception:
+                return {}
+
+        *_, pairs = await asyncio.gather(*(executable(p) for p in positions), *(curve(p) for p in curve_positions), dex_pairs())
+        for p in positions:
+            c = curves.get(p.id)
+            if c is not None and not c.complete:
+                liq[p.id] = c.real_sol * sol
+            elif p.token.mint in pairs:
+                lv = parse_pair(pairs[p.token.mint]).liquidity_usd
+                if lv is not None:
+                    liq[p.id] = lv
         return exec_px, liq
 
     def _volatility(self, position_id: int, price: float) -> float | None:
@@ -1609,7 +1627,9 @@ class Supervisor(BaseAgent):
             t = self.launches.launches.get(mint)
             if t is None:
                 raise ValueError("launch is no longer tracked; cannot re-check it")
-            issues, _summary, c, _sec = await self._launch_issues(t, pf.equity_usd * self.cfg.snipe_position_pct / 100)
+            sp = strategy_params(self.cfg, Strategy.SNIPE, SnipeProfile.PUMP_FUN_EARLY_LAUNCH)
+            size = max(1.0, min(pf.equity_usd * sp["position_pct"] / 100, sp["max_position_usd"]))  # same size the scan used
+            issues, _summary, c, _sec = await self._launch_issues(t, size)
             if c is None:
                 raise ValueError(f"fresh on-chain data unavailable: {'; '.join(issues[:2])}")
         else:
@@ -1627,7 +1647,7 @@ class Supervisor(BaseAgent):
         profile = SnipeProfile(prop_profile) if snipe and prop_profile else None
         if snipe and issues is None and profile is not None:
             ta = await self._technicals(c)
-            issues = dex_profile_filters(profile, c, sec, self.cfg)
+            issues = dex_profile_filters(profile, c, sec, self.cfg, pinned=mint in self.pinned_mints())  # as the scan did
             ok, msg = dex_profile_signal(profile, c, self.cfg, ta)
             if not ok:
                 issues.append(msg)

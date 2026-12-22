@@ -365,6 +365,22 @@ async def test_picked_coin_is_scalped_even_when_young(supervisor, market, db):
 
 
 @pytest.mark.asyncio
+async def test_approving_a_young_picked_coin_passes_the_recheck(supervisor, market, db):
+    from app.db.models import TradeProposal
+    from app.schemas.config import TradingMode
+
+    await _snipe(supervisor)
+    await supervisor.set_mode(TradingMode.APPROVAL)
+    market.add(scalp_token(age_minutes=30))  # too young for automatic scalping; waived because you picked it
+    await supervisor.pin_scalp(GOOD, 24, "SCALP")
+    await supervisor.scan_cycle()
+    async with db.session() as ss:
+        prop = (await ss.execute(select(TradeProposal).where(TradeProposal.status == "PENDING"))).scalars().one()
+    res = await supervisor.decide_proposal(prop.id, approve=True)
+    assert res["status"] == "EXECUTED", res  # the re-check waives the pair-age minimum too, as the scan did
+
+
+@pytest.mark.asyncio
 async def test_picked_coin_still_needs_its_checks(supervisor, market, db):
     await _snipe(supervisor)
     market.add(scalp_token(freeze_authority="Freeze111"))
