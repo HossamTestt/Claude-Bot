@@ -6,6 +6,10 @@ secrets/
 *.keypair.json
 *keypair*.json
 id.json
+*.session
+*.session-journal
+backend/presets.json
+backend/presets.json.tmp
 
 # --- python ---
 __pycache__/

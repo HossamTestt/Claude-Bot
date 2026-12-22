@@ -80,7 +80,8 @@ Exits are fixed when a trade opens: changing settings, mode or preset never move
 ## Coin sources
 
 Each source has its own section in Settings, in Basic and Advanced mode: `sources.pumpfun` (new launches on the Pump.fun
-curve) and `sources.dex` (pools and coins found by the scanner, graduated ones included).
+curve), `sources.dex` (pools and coins found by the scanner, graduated ones included), `sources.telegram` (Telegram
+channels) and `sources.calls` (call groups).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -96,6 +97,33 @@ Extra limits come on top of the strategy filters and the safety checks, so they 
 So a coin sniped on the Pump.fun curve is not traded again after it graduates. Paper and real trades are counted
 separately, and a new paper account (a new demo) starts clean. A manual Telegram buy is your own decision: it is not
 blocked by this rule, but sources leave a coin alone that you bought first, unless you pin it with `/scalp`.
+
+### Telegram channels and call groups
+
+When a listed channel posts a coin address, the bot buys the coin if it passes the safety checks, the source's own limits
+and the money limits. The strategy's entry signals are not used, so a bad call can still lose money: test on paper first.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `channels` | empty | The channels, by `@name`, link, invite link or id. A channel is in one list only |
+| `admins_only` | on | In a group anyone can post an address. On: only messages by its admins count |
+| `min_channels` (call groups) | 1 | Buy only when this many different groups call the same coin... |
+| `window_minutes` (call groups) | 10 | ...within this time |
+
+- Only new messages count. Older than 90 seconds, edited, or sent while the bot was off: ignored.
+- A message with several coins is skipped. Links to a pool instead of the coin are skipped too.
+- Each coin is bought once per source, however often it is posted again.
+- A preset includes the channel lists, so loading one replaces them.
+
+**Setup.** Use a separate Telegram account, not your main one.
+
+1. With that account, open https://my.telegram.org > API development tools, and put both values in `backend/.env` as
+   `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`. Restart the bot.
+2. In the `backend` folder run `.venv\Scripts\python scripts\telegram_login.py`. It saves the login in
+   `secrets/telegram-reader.session`. That file gives full access to the account: never share it.
+3. Join the channels with that account. The bot never joins or posts.
+4. Add them in Settings > **Source: Telegram channels** or **Source: Call groups**, or with `/channel add calls @name`.
+   `/channels` shows whether each one can be read, and the latest calls with the reason for every skip.
 
 ## Presets
 

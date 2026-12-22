@@ -290,4 +290,10 @@ async def test_telegram_real_money_needs_a_confirmation(tg):  # noqa: F811
 def test_telegram_buttons_fit():
     from app.schemas import settings_catalog as cat
 
-    assert all(len(f"sv:{k}:1000000000.123456".encode()) <= 64 for k in cat.BY_KEY if k.startswith("sources."))
+    assert all(len(f"sv:{k}:1000000000".encode()) <= 64 for k in cat.BY_KEY if k.startswith("sources."))
+
+
+@pytest.mark.asyncio
+async def test_two_sources_seeing_a_new_coin_at_once_store_it_once(supervisor, db):
+    out = await asyncio.gather(*(supervisor._persist_candidate(make_candidate()) for _ in range(5)))
+    assert len({token_id for token_id, *_ in out}) == 1 and len(await rows(db, Token)) == 1

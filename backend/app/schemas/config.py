@@ -4,6 +4,7 @@ All defaults are *initial, configurable* values — not validated or optimal set
 """
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -79,6 +80,8 @@ class Source(StrEnum):
     """What brought a coin to the bot (engine/sources.py)."""
     PUMPFUN = "pumpfun"  # new launches still on the Pump.fun bonding curve
     DEX = "dex"  # pools and pairs found by the scanner, graduated coins included
+    TELEGRAM = "telegram"  # a coin address posted in a Telegram channel
+    CALLS = "calls"  # called in call groups, optionally by several of them
     MANUAL = "manual"  # bought by hand from Telegram: no settings of its own
 
 
@@ -100,10 +103,59 @@ class SourceRules(BaseModel):
         return self
 
 
+def channel_ref(text: str) -> str:
+    """One way to write a Telegram channel: @name, its id (-100...), or +hash for a private invite link."""
+    t = text.strip()
+    link = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(?:s/)?(.+)", t, re.I)
+    if link:
+        path = link[1].split("?")[0].strip("/")
+        parts = path.split("/")
+        if parts[0].lower() == "joinchat" and len(parts) > 1:
+            path = "+" + parts[1]
+        elif parts[0].lower() == "c" and len(parts) > 1:
+            path = parts[1]  # t.me/c/<id>/<message>
+        else:
+            path = parts[0]
+        t = path
+    if re.fullmatch(r"-?\d{5,20}", t):
+        return t if t.startswith("-") else f"-100{t}"
+    if re.fullmatch(r"\+(?=.*[A-Za-z_-])[\w-]{10,64}", t, re.A):
+        return t
+    name = t.removeprefix("@")
+    if re.fullmatch(r"[A-Za-z]\w{3,31}", name, re.A):
+        return f"@{name.lower()}"
+    raise ValueError(f"{text.strip()[:60]!r} is not a Telegram channel: use its @name, its link or its id")
+
+
+class ChannelRules(SourceRules):
+    """Buys a coin when its address is posted in one of the channels."""
+    channels: list[str] = Field(default_factory=list, max_length=50)
+    admins_only: bool = True  # in a group anyone can post an address: only its admins count
+
+    @field_validator("channels")
+    @classmethod
+    def _channels(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(channel_ref(c) for c in v))
+
+
+class CallRules(ChannelRules):
+    min_channels: int = Field(1, ge=1, le=20)  # buy only when this many groups call the coin...
+    window_minutes: float = Field(10, gt=0, le=1440)  # ...within this time
+
+
 class SourcesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     pumpfun: SourceRules = Field(default_factory=SourceRules)
     dex: SourceRules = Field(default_factory=SourceRules)
+    telegram: ChannelRules = Field(default_factory=ChannelRules)
+    calls: CallRules = Field(default_factory=CallRules)
+
+    @model_validator(mode="after")
+    def _one_list(self) -> SourcesConfig:
+        both = set(self.telegram.channels) & set(self.calls.channels)
+        if both:
+            raise ValueError(f"{', '.join(sorted(both))}: a channel can be in one list only, Telegram channels or call groups")
+        return self
 
 
 MAX_TP_LEVELS = 6

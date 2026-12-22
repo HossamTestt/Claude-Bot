@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     # chat id is the user id, so TELEGRAM_ALLOWED_CHAT_IDS alone is enough.
     telegram_allowed_user_ids: str = ""
 
+    # --- optional: read Telegram channels (integrations/telegram_reader.py) with a SEPARATE account ---
+    telegram_api_id: str = ""  # from https://my.telegram.org
+    telegram_api_hash: SecretStr = SecretStr("")
+    telegram_reader_session: str = "../secrets/telegram-reader"  # written by scripts/telegram_login.py; gives full access to that account
+
     # --- optional AI advisory ---
     ai_advisor_enabled: bool = False
     ai_advisor_model: str = "claude-opus-5-5"

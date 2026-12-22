@@ -384,7 +384,10 @@ class RiskManager(BaseAgent):
     # ---------------- entry approval ----------------
     def approve_entry(self, cand: Candidate, sec: SecurityReport, ana: AnalysisReport, pf: PortfolioState,
                       cfg: TradingConfig, *, price_impact_pct: float | None = None, now: datetime | None = None,
-                      profile: SnipeProfile | str | None = None, entry_issues: list[str] | None = None) -> RiskDecision:
+                      profile: SnipeProfile | str | None = None, entry_issues: list[str] | None = None,
+                      signal_only: bool = False) -> RiskDecision:
+        """`signal_only`: someone else picked the coin (a call, a copied trade). The strategy's entry rules and per-profile
+        budgets do not apply; every limit on money, positions and trades does."""
         now = now or datetime.now(UTC)
         reasons: list[str] = []
         checks: dict[str, object] = {}
@@ -400,7 +403,9 @@ class RiskManager(BaseAgent):
         snipe = cfg.strategy == Strategy.SNIPE
         sp = strategy_params(cfg, profile=profile if snipe else None)
         checks["strategy"] = str(cfg.strategy)
-        if snipe:
+        if signal_only:
+            check("profile_rules", not entry_issues, "; ".join((entry_issues or [])[:4]))
+        elif snipe:
             # profile rules (filters, entry signal, re-entry engine) are computed by the profile functions in this module
             # and engine/launch.py; Risk refuses when they were not run or reported any issue
             checks["profile"] = str(profile) if profile else None
@@ -415,7 +420,7 @@ class RiskManager(BaseAgent):
             check("confidence", ana.confidence >= cfg.min_confidence, f"Confidence {ana.confidence:.2f} < {cfg.min_confidence:.2f}")
         max_open = int(sp["max_open_positions"])
         check("max_positions", pf.open_positions < max_open, f"Open positions {pf.open_positions} ≥ max {max_open}")
-        prof = str(profile) if snipe and profile else None
+        prof = str(profile) if snipe and profile and not signal_only else None
         prof_cap = cfg.snipe_profile_max_open.get(prof) if prof else None
         if prof_cap is not None:  # each profile has its own slot budget inside the shared SNIPE limit
             n = pf.profile_open.get(prof, 0)
@@ -424,7 +429,7 @@ class RiskManager(BaseAgent):
         check("not_held", cand.mint not in pf.held_mints, "Already holding this token")
         check("cooldown", cand.mint not in pf.cooldown_mints, "Token in post-trade cooldown")
         liq = cand.market.liquidity_usd or 0
-        check("min_liquidity", liq >= sp["min_liquidity_usd"], f"Liquidity ${liq:,.0f} below minimum")
+        check("min_liquidity", signal_only or liq >= sp["min_liquidity_usd"], f"Liquidity ${liq:,.0f} below minimum")
         stale = (now - cand.market.fetched_at).total_seconds()
         check("fresh_data", stale <= cfg.stale_data_seconds, f"Market data is stale ({stale:.0f}s old)")
         price = cand.market.price_usd

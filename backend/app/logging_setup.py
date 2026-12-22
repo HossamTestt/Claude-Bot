@@ -14,7 +14,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{80,}\b"), "[REDACTED_B58]"),
     (re.compile(r"\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]"), "[REDACTED_KEYPAIR]"),
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)((?:api[_-]?key|secret|password|private[_-]?key)\s*[=:]\s*)\S+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:api[_-]?key|api[_-]?hash|secret|password|private[_-]?key)\s*[=:]\s*)\S+"), r"\1[REDACTED]"),
     (re.compile(r"sk-ant-[A-Za-z0-9_\-]+"), "[REDACTED_ANTHROPIC_KEY]"),
 ]
 
@@ -59,5 +59,5 @@ def configure_logging(level: str = "INFO", as_json: bool = True) -> None:
     handler.setFormatter(JsonFormatter() if as_json else logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root.addHandler(handler)
     # quiet noisy libs
-    for noisy in ("httpx", "httpcore", "aiosqlite", "sqlalchemy.engine"):
+    for noisy in ("httpx", "httpcore", "aiosqlite", "sqlalchemy.engine", "telethon"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

@@ -26,6 +26,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://grokbot:${POSTGRES_PASSWORD}@db:5432/grokbot
       CORS_ORIGINS: http://localhost:3000
       PRESETS_FILE: /data/presets.json
+      TELEGRAM_READER_SESSION: /data/telegram-reader
     depends_on:
       db:
         condition: service_healthy

@@ -16,7 +16,10 @@ from app.db.models import Position, TokenClaim
 from app.schemas.agents import MarketData
 from app.schemas.config import SnipeProfile, Source, SourceRules, TradingConfig
 
-LABELS = {Source.PUMPFUN: "Pump.fun launches", Source.DEX: "DEX coins", Source.MANUAL: "a manual buy"}
+LABELS = {Source.PUMPFUN: "Pump.fun launches", Source.DEX: "DEX coins", Source.TELEGRAM: "Telegram channels", Source.CALLS: "Call groups",
+          Source.MANUAL: "a manual buy"}
+
+SIGNAL_SOURCES = (Source.TELEGRAM, Source.CALLS)  # someone else picked the coin: no entry signal of ours, one buy per coin
 
 
 def source_of(profile: SnipeProfile | str | None) -> Source:
@@ -65,6 +68,11 @@ async def claim_issue(s: AsyncSession, token_id: int, mode: str, source: Source,
     if c is None or source in (Source.MANUAL, c.source) or _old(c, since) or (picked and c.source == Source.MANUAL):
         return None
     return f"already bought by {LABELS.get(Source(c.source), c.source)}: no other source may buy it again"
+
+
+async def claimed_by(s: AsyncSession, token_id: int, mode: str, since: datetime | None) -> Source | None:
+    c = await s.get(TokenClaim, (token_id, mode))
+    return None if c is None or _old(c, since) else Source(c.source)
 
 
 async def claim(s: AsyncSession, token_id: int, mode: str, source: Source, since: datetime | None) -> bool:

@@ -21,6 +21,7 @@ from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filt
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
+    LifecycleEvent,
     MarketSnapshot,
     Opportunity,
     PaperAccount,
@@ -43,7 +44,8 @@ from app.engine.presets import load_preset
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
 from app.engine.safety import SafetyResult
 from app.engine.signal_lab import SignalLab
-from app.engine.sources import LABELS, claim, claim_issue, is_held, release, rules_for, source_config, source_issues, source_of
+from app.engine.sources import LABELS, SIGNAL_SOURCES, claim, claim_issue, claimed_by, is_held, release, rules_for, source_config, source_issues, source_of
+from app.engine.calls import CallDesk
 from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
@@ -115,6 +117,9 @@ class Supervisor(BaseAgent):
         self._stopping = asyncio.Event()
         self._pipeline_lock = asyncio.Lock()
         self._monitor_lock = asyncio.Lock()
+        self._token_lock = asyncio.Lock()  # two sources may see the same new coin at once: only one may insert it
+        self._entry_lock = asyncio.Lock()  # one entry decision at a time: two sources must not both take the last free slot
+        self.calls = CallDesk(self)
         self.started_at: datetime | None = None
         self.scan_count = 0
         self.monitor_count = 0
@@ -212,7 +217,9 @@ class Supervisor(BaseAgent):
                 asyncio.create_task(self._loop("signal_lab", lambda: self.lab.cycle(self.svc.jupiter, self.cfg), lambda: 15)),
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
                 asyncio.create_task(self._loop("funds", self._funds_cycle, lambda: 45)),
+                asyncio.create_task(self._loop("calls", self.calls.cycle, lambda: 0.5)),
             ]
+            self.calls.reader.start()
 
     async def chain_cycle(self) -> dict[str, int]:
         """Resolve stored on-chain discovery events (rate limited) into discovery-queue entries."""
@@ -282,6 +289,7 @@ class Supervisor(BaseAgent):
 
     async def stop(self) -> None:
         self._stopping.set()
+        await self.calls.reader.stop()
         await self.svc.pumpportal.stop()
         if self.svc.chain_logs is not None:
             await self.svc.chain_logs.stop()
@@ -499,7 +507,7 @@ class Supervisor(BaseAgent):
 
     async def _persist_candidate(self, c: Candidate) -> tuple[int, int, int]:
         """Upsert token, insert snapshot, create opportunity. Returns (token_id, snapshot_id, opp_id)."""
-        async with self.svc.db.session() as s:
+        async with self._token_lock, self.svc.db.session() as s:
             tok = (await s.execute(select(Token).where(Token.mint == c.mint))).scalars().first()
             if tok is None:
                 tok = Token(mint=c.mint, discovery_source=c.discovery_source)
@@ -961,9 +969,88 @@ class Supervisor(BaseAgent):
                 since=since, streak_since=self.streak_since(), sol_price_usd=self.sol_price,
             )
 
+    async def signal_candidate(self, mint: str) -> tuple[Candidate, bool]:
+        """Fresh market data of a coin someone else picked, and whether it is still on the Pump.fun curve."""
+        pair = (await self.svc.dex.pairs_for_mints([mint])).get(mint)
+        base = (pair or {}).get("baseToken") or {}
+        curve = await self.svc.pumpfun.curve(mint) if self.svc.pumpfun is not None else None
+        if curve is not None and curve.price_sol is not None and not curve.complete:
+            sol = await self.get_sol_price()
+            price = curve.price_sol * sol
+            md = MarketData(source="pumpfun_curve", fetched_at=datetime.now(UTC), price_usd=price, liquidity_usd=curve.real_sol * sol,
+                            market_cap_usd=price * curve.token_total_supply / 10**6, pair_address=curve.address, dex_id="pumpfun", quote_symbol="SOL")
+        elif pair is not None:
+            md = parse_pair(pair, datetime.now(UTC))
+        else:
+            raise ValueError("no market found for this coin")
+        if not md.price_usd:
+            raise ValueError("price unknown")
+        return Candidate(mint=mint, symbol=base.get("symbol"), name=base.get("name"), discovery_source="signal", market=md, signals=[]), md.source == "pumpfun_curve"
+
+    async def buy_signal(self, mint: str, source: Source, why: str) -> str:
+        """Buy a coin someone else picked, if it passes the safety checks and the limits. Returns what happened, in words."""
+        if self.svc.risk.halted:
+            return f"skipped: buying is stopped ({self.svc.risk.halt_reason})"
+        broker = self.execution_broker(source)
+        mode = broker.mode if broker else self.cfg.mode.value
+        since = await self.paper_since() if mode == "PAPER" else None
+        async with self.svc.db.session() as s:
+            tok = (await s.execute(select(Token).where(Token.mint == mint))).scalars().first()
+            owner = await claimed_by(s, tok.id, mode, since) if tok else None
+            asked = tok is not None and (await s.execute(select(TradeProposal.id).where(TradeProposal.token_id == tok.id,
+                                                                                        TradeProposal.status == "PENDING").limit(1))).first()
+        if owner:  # its own source included: channels repeat a coin they already called
+            return f"skipped: already bought by {LABELS[owner]}"
+        if asked:
+            return "skipped: a buy of this coin is already waiting"
+        try:
+            c, on_curve = await self.signal_candidate(mint)
+        except ValueError as e:
+            return f"skipped: {e}"
+        cfg = self.cfg
+        c.signals = [source.value]
+        sec = await self.svc.filter.check(c, cfg.filters)
+        ana = await self.svc.analyst.analyse(c, sec, cfg, [])
+        token_id, snap_id, opp_id = await self._persist_candidate(c)
+        async with self.svc.db.session() as s:
+            chk = SecurityCheck(token_id=token_id, verdict=sec.verdict.value, reasons=sec.reasons, risk_indicators=sec.risk_indicators,
+                                verified_facts=sec.verified_facts, unavailable=sec.unavailable, sources=sec.sources)
+            ar = AnalysisResult(token_id=token_id, snapshot_id=snap_id, score=ana.score, tier=ana.tier.value, confidence=ana.confidence,
+                                factors={f.name: f.model_dump() for f in ana.factors}, explanation=ana.explanation, warnings=ana.warnings,
+                                ai_review=ana.ai_review)
+            s.add_all([chk, ar])
+            await s.flush()
+            tok = await s.get(Token, token_id)
+            if sec.verified_facts.get("decimals") is not None:
+                tok.decimals = int(sec.verified_facts["decimals"])
+            opp = await s.get(Opportunity, opp_id)
+            opp.security_check_id, opp.analysis_id, opp.score, opp.tier = chk.id, ar.id, ana.score, ana.tier.value
+            await lifecycle.transition(s, opp, State.FILTER_PASSED, "FILTER", {"source": source.value, "standard_verdict": sec.verdict.value})
+            await lifecycle.transition(s, opp, State.ANALYZED, "ANALYST", {"score": ana.score})
+            await lifecycle.transition(s, opp, State.OPPORTUNITY, "SCOUT", {"source": source.value, "signal": why[:300]})
+        self._entry_reason[mint] = why
+        # a coin on the curve needs the launch profile: its liquidity is read from the curve while the trade is open
+        profile = SnipeProfile.PUMP_FUN_EARLY_LAUNCH if on_curve and cfg.strategy == Strategy.SNIPE else None
+        if await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=profile, entry_issues=[], source=source):
+            return "bought"
+        async with self.svc.db.session() as s:
+            state = (await s.get(Opportunity, opp_id)).state
+            last = (await s.execute(select(LifecycleEvent.detail).where(LifecycleEvent.opportunity_id == opp_id)
+                                    .order_by(LifecycleEvent.id.desc()).limit(1))).scalar() or {}
+        if state == State.AWAITING_APPROVAL.value:
+            return "waiting for your approval"
+        self._entry_reason.pop(mint, None)
+        found = last.get("reasons") or [last.get("reason") or last.get("error") or "not bought (see the event log)"]
+        return f"skipped: {'; '.join(str(x) for x in found[:3])}"
+
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
                                  profile: SnipeProfile | None = None, entry_issues: list[str] | None = None,
                                  source: Source | None = None) -> bool:
+        async with self._entry_lock:
+            return await self._evaluate_and_enter(opp_id, token_id, c, sec, ana, profile, entry_issues, source)
+
+    async def _evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
+                                  profile: SnipeProfile | None, entry_issues: list[str] | None, source: Source | None) -> bool:
         source = source or source_of(profile)
         cfg = source_config(self.cfg, source)
         broker = self.execution_broker(source)
@@ -989,7 +1076,7 @@ class Supervisor(BaseAgent):
         if why_not:
             return await self._refuse_entry(opp_id, c, "; ".join(why_not), {"source": source.value})
         pf, _ = await self._portfolio(mode)
-        dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg, profile=profile, entry_issues=entry_issues)
+        dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg, profile=profile, entry_issues=entry_issues, signal_only=source in SIGNAL_SOURCES)
         label = c.symbol or c.mint[:8]
         async with self.svc.db.session() as s:
             opp = await s.get(Opportunity, opp_id)
@@ -1758,7 +1845,10 @@ class Supervisor(BaseAgent):
         pf, _ = await self._portfolio(broker.mode if broker else "PAPER")
         issues: list[str] | None = None
         c: Candidate | None = None
-        if snipe and prop_profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value:
+        if source in SIGNAL_SOURCES:
+            c, _ = await self.signal_candidate(mint)
+            issues = []
+        elif snipe and prop_profile == SnipeProfile.PUMP_FUN_EARLY_LAUNCH.value:
             t = self.launches.launches.get(mint)
             if t is None:
                 raise ValueError("launch is no longer tracked; cannot re-check it")
@@ -1789,7 +1879,7 @@ class Supervisor(BaseAgent):
             stage, rmsg, _first = await self._reentry_check(prop_token_id, c, ana.score, ta)
             if stage != ReentryStage.READY:
                 issues.append(f"re-entry {stage.value}: {rmsg}")
-        dec = self.svc.risk.approve_entry(c, sec, ar, pf, cfg, profile=profile, entry_issues=issues)
+        dec = self.svc.risk.approve_entry(c, sec, ar, pf, cfg, profile=profile, entry_issues=issues, signal_only=source in SIGNAL_SOURCES)
         own = source_issues(cfg, source, c.market)
         if own:
             dec = dec.model_copy(update={"status": RiskDecisionStatus.REJECTED, "reasons": [*dec.reasons, *own]})

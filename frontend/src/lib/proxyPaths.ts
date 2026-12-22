@@ -11,6 +11,8 @@ const ALLOWED: RegExp[] = [
   /^config$/,
   /^config\/schema$/,
   /^presets$/,
+  /^sources$/,
+  /^sources\/channels$/,
   /^presets\/(save|load|rename|delete)$/,
   /^opportunities\/\d+\/timeline$/,
   /^tokens\/[A-Za-z0-9]+\/technicals$/,

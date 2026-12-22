@@ -4,12 +4,12 @@ from __future__ import annotations
 import pytest
 
 from app.schemas import settings_catalog as cat
-from app.schemas.config import FilterRules, SourceRules, SourcesConfig, TradingConfig
+from app.schemas.config import FilterRules, SourcesConfig, TradingConfig
 
 
 def test_every_config_field_is_listed_or_excluded_once():
     fields = set(TradingConfig.model_fields) | {f"filters.{f}" for f in FilterRules.model_fields}
-    fields |= {f"sources.{s}.{f}" for s in SourcesConfig.model_fields for f in SourceRules.model_fields}
+    fields |= {f"sources.{s}.{f}" for s, m in SourcesConfig.model_fields.items() for f in m.annotation.model_fields}
     keys = [s.key for sec in cat.SECTIONS for s in sec.settings]
     assert len(keys) == len(set(keys)), "a setting is listed twice"
     assert fields - set(keys) - set(cat.EXCLUDED) == set(), "new field: add it to SECTIONS or EXCLUDED"

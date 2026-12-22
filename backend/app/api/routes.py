@@ -31,7 +31,7 @@ from app.db.models import (
 )
 from app.engine.portfolio import open_pnl, metrics_from_closed, portfolio_state, position_value
 from app.schemas import settings_catalog
-from app.schemas.config import PRESETS, TradingConfig, TradingMode, strategy_params
+from app.schemas.config import PRESETS, Source, TradingConfig, TradingMode, strategy_params
 from app.security import control_rate_limit, rate_limit, require_api_key
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_key), Depends(rate_limit)])
@@ -427,6 +427,30 @@ async def apply_preset(req: Request, preset_id: str) -> dict[str, Any]:
     await s_.svc.logger.log("WARNING", "SUPERVISOR", "config_preset_applied", f"Preset {preset_id} applied on request (PAPER)",
                             {"preset": preset_id, "keys": sorted(PRESETS[preset_id]["values"].keys())})
     return {"trading": cfg.model_dump(mode="json")}
+
+
+@router.get("/sources")
+async def sources_status(req: Request) -> dict[str, Any]:
+    """Telegram channel reader, the state of every channel and the latest calls."""
+    return sup(req).calls.status()
+
+
+class ChannelBody(BaseModel):
+    source: Literal["telegram", "calls"]
+    channel: str = Field(..., max_length=200)
+    listed: bool = True
+
+
+@router.post("/sources/channels", dependencies=control)
+async def set_channel(req: Request, body: ChannelBody) -> dict[str, Any]:
+    desk = sup(req).calls
+    try:
+        await desk.set_channel(Source(body.source), body.channel, body.listed, "api_user")
+    except ValidationError as e:
+        raise HTTPException(400, detail=e.errors()[0]["msg"]) from None
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e)) from None
+    return desk.status()
 
 
 class PresetBody(BaseModel):

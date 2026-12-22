@@ -19,12 +19,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.db.models import Position, SystemLog, Token, TradeProposal
 from app.engine.portfolio import open_pnl
 from app.integrations.telegram_settings import SettingsMenu
-from app.schemas.config import SettingsMode, Strategy
+from app.schemas.config import SettingsMode, Source, Strategy
 
 if TYPE_CHECKING:
     from app.agents.supervisor import Supervisor
@@ -54,6 +55,8 @@ COMMANDS = [
     ("settings", "كل الإعدادات (نفس الداشبورد)"),
     ("proposals", "صفقات مستنية موافقتك"),
     ("newpool", "شراء الـ pools الجديدة: /newpool on أو off"),
+    ("channels", "قنوات وجروبات الـ calls"),
+    ("channel", "ضيف قناة: /channel add calls @name"),
     ("presets", "إعداداتك المحفوظة: حمّل واحدة"),
     ("preset", "احفظ أو غيّر: /preset save my-scalp"),
     ("set", "غيّر إعداد: /set amount 20"),
@@ -309,6 +312,7 @@ class TelegramBot(SettingsMenu):
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume, "stopbuy": self.cmd_stopbuy,
+            "channels": self.cmd_channels, "channel": self.cmd_channel,
             "presets": self.cmd_presets, "preset": self.cmd_preset, "pl": self.cmd_preset_button,
             "block": self.cmd_block, "unblock": self.cmd_unblock, "blocked": self.cmd_blocked,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
@@ -586,6 +590,27 @@ class TelegramBot(SettingsMenu):
         lines = [f"<b>{name}</b> ({len(bl[k])})\n" + "\n".join(f"<code>{_e(a)}</code> {_e(n)}" for a, n in list(bl[k].items())[-20:])
                  for k, name in (("tokens", "عملات"), ("devs", "مطوّرين")) if bl[k]]
         await self.send(chat_id, "⛔ المحظورين\n" + "\n".join(lines) if lines else "مفيش حاجة محظورة.", self.menu_keyboard())
+
+    async def cmd_channels(self, chat_id: int, _: list[str]) -> None:
+        st = self.sup.calls.status()
+        names = {"telegram": "📢 قنوات", "calls": "📣 جروبات calls"}
+        lines = [f"{'✅' if r['ok'] else '⚠️'} {names[r['source']]}: <code>{_e(r['ref'])}</code> {_e(r['title'] or '')} ({_e(r['note'])})" for r in st["channels"]]
+        recent = [f"• {_e(r['title'])}: <code>{_e(r['mint'][:8])}</code> {_e(r['result'][:120])}" for r in st["recent"][:5]]
+        await self.send(chat_id, f"📡 القارئ: <b>{_e(st['reader']['state'])}</b> {_e(st['reader']['detail'])}\n"
+                        + ("\n".join(lines) or "مفيش قنوات. ضيف واحدة: /channel add calls @name")
+                        + ("\n\n<b>آخر الـ calls</b>\n" + "\n".join(recent) if recent else ""), self.menu_keyboard())
+
+    async def cmd_channel(self, chat_id: int, args: list[str]) -> None:
+        act = args[0].lower() if args else ""
+        kind = {"telegram": Source.TELEGRAM, "calls": Source.CALLS}.get(args[1].lower()) if len(args) == 3 else None
+        if act not in ("add", "remove") or kind is None:
+            raise ValueError("الصيغة: /channel add telegram @name  أو  /channel add calls الرابط  أو  /channel remove calls @name")
+        try:
+            ref = await self.sup.calls.set_channel(kind, args[2], act == "add", "TELEGRAM")
+        except ValidationError as e:
+            raise ValueError(e.errors()[0]["msg"]) from None
+        await self.send(chat_id, f"✅ {_e(ref)} " + ("اتضافت. الحساب اللي بيقرا لازم يكون مشترك فيها. المصدر تجريبي (PAPER) لحد ما تغيّره من /settings"
+                                                    if act == "add" else "اتشالت."), self.menu_keyboard())
 
     async def cmd_presets(self, chat_id: int, _: list[str]) -> None:
         rows = self.sup.svc.presets.list()
