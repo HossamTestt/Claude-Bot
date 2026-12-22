@@ -81,7 +81,7 @@ Exits are fixed when a trade opens: changing settings, mode or preset never move
 
 Each source has its own section in Settings, in Basic and Advanced mode: `sources.pumpfun` (new launches on the Pump.fun
 curve), `sources.dex` (pools and coins found by the scanner, graduated ones included), `sources.telegram` (Telegram
-channels) and `sources.calls` (call groups).
+channels), `sources.calls` (call groups) and `sources.copy_wallets` (copy trading).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -124,6 +124,29 @@ and the money limits. The strategy's entry signals are not used, so a bad call c
 3. Join the channels with that account. The bot never joins or posts.
 4. Add them in Settings > **Source: Telegram channels** or **Source: Call groups**, or with `/channel add calls @name`.
    `/channels` shows whether each one can be read, and the latest calls with the reason for every skip.
+
+### Copy trading
+
+Add wallet addresses in Settings > **Source: Copy trading** or with `/wallet add <address>`. When one of them buys a coin, the
+bot buys it too, if it passes the safety checks, the source's own limits and the money limits.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `wallets` | empty | Up to 20 wallets |
+| `buy_sol` | 0 | Your amount per copied buy (0 = the general one). Their amount does not matter |
+| `max_buy_sol` | 0 | Never more than this per trade, whatever the other amount settings give (0 = no extra cap) |
+| `delay_seconds` | 0 | Wait this long after their buy. If they sell in the meantime, nothing is bought |
+| `min_trade_sol` | 0.05 | Ignore their buys below this |
+| `copy_sells` | on | When they sell part of the coin, sell the same part. Your stop-loss and take-profit work either way |
+
+- Not copied: airdrops, transfers, liquidity, trades older than 60 seconds, buys paid with another coin, and limit or DCA
+  orders that someone else executes for the wallet.
+- Each coin is bought once, from the first wallet that buys it, and only that wallet's sells are copied. If it buys more of
+  the coin later, that is not copied.
+- Sells are still copied while the position is open when you stop buying, switch the source off or remove the wallet.
+- You always buy after them, often at a worse price, and some wallets buy only to sell to their followers. Test on paper.
+- This uses your RPC's WebSocket (`SOLANA_WS_URL`). The free public one drops often; a very busy wallet can also use up
+  your provider's limits.
 
 ## Presets
 

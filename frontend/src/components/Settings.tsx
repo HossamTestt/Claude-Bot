@@ -63,7 +63,9 @@ export function toPatch(values: Record<string, unknown>): Cfg {
   return out;
 }
 
-const SOURCE_NAMES: Record<string, string> = { pumpfun: "Pump.fun launches", dex: "DEX coins", telegram: "Telegram channels", calls: "Call groups" };
+const SOURCE_NAMES: Record<string, string> = { pumpfun: "Pump.fun launches", dex: "DEX coins", telegram: "Telegram channels", calls: "Call groups", copy_wallets: "Copy trading" }
+// settings sections with a list of channels or wallets under them
+const LISTS: Record<string, "telegram" | "calls" | "copy_wallets"> = { src_telegram: "telegram", src_calls: "calls", src_copy: "copy_wallets" };
 
 function realSources(cfg: Cfg): string {
   return Object.entries((cfg.sources ?? {}) as Record<string, Cfg>)
@@ -238,7 +240,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             {s.id.startsWith("src_") && <p className="mb-2 max-w-[640px] text-[14px] text-muted">These limits come on top of the safety checks and the strategy filters: they can only be stricter. A coin bought by one source is never bought by another.</p>}
             {basic && s.id === "basic" && <p className="mb-2 max-w-[640px] text-[14px] text-muted">The safety checks always run, with their default limits. Your Advanced settings are kept and come back when you switch.</p>}
             <div className="max-w-[640px] divide-y divide-line">{s.settings.map(field)}</div>
-            {!q && (s.id === "src_telegram" || s.id === "src_calls") && <Channels source={s.id === "src_calls" ? "calls" : "telegram"} />}
+            {!q && LISTS[s.id] && <Channels key={s.id} source={LISTS[s.id]} />}
           </Panel>
         ))}
         {q && shown.length === 0 && <p className="text-[15px] text-muted">No setting matches “{query}”. Try a shorter word, such as “stop” or “size”.</p>}

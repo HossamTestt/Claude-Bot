@@ -431,26 +431,35 @@ async def apply_preset(req: Request, preset_id: str) -> dict[str, Any]:
 
 @router.get("/sources")
 async def sources_status(req: Request) -> dict[str, Any]:
-    """Telegram channel reader, the state of every channel and the latest calls."""
-    return sup(req).calls.status()
+    """Channels, call groups and copied wallets: whether each can be read, and the latest calls and copied trades."""
+    return _sources(sup(req))
+
+
+def _sources(s_: Supervisor) -> dict[str, Any]:
+    calls, copy = s_.calls.status(), s_.copy.status()
+    return {"reader": calls["reader"], "wallets": copy["reader"], "channels": calls["channels"] + copy["channels"],
+            "recent": sorted(calls["recent"] + copy["recent"], key=lambda r: r["at"], reverse=True)}
 
 
 class ChannelBody(BaseModel):
-    source: Literal["telegram", "calls"]
+    source: Literal["telegram", "calls", "copy_wallets"]
     channel: str = Field(..., max_length=200)
     listed: bool = True
 
 
 @router.post("/sources/channels", dependencies=control)
 async def set_channel(req: Request, body: ChannelBody) -> dict[str, Any]:
-    desk = sup(req).calls
+    s_ = sup(req)
     try:
-        await desk.set_channel(Source(body.source), body.channel, body.listed, "api_user")
+        if body.source == Source.COPY:
+            await s_.copy.set_wallet(body.channel, body.listed, "api_user")
+        else:
+            await s_.calls.set_channel(Source(body.source), body.channel, body.listed, "api_user")
     except ValidationError as e:
         raise HTTPException(400, detail=e.errors()[0]["msg"]) from None
     except ValueError as e:
         raise HTTPException(400, detail=str(e)) from None
-    return desk.status()
+    return _sources(s_)
 
 
 class PresetBody(BaseModel):

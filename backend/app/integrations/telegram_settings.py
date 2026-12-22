@@ -143,7 +143,7 @@ class SettingsMenu:
         if pages > 1:
             kb.append([(f"{'• ' if i == page else ''}{i + 1}", f"sc:{sid}:{i}") for i in range(pages)])
         kb.append([("⬅️ رجوع", "sh"), ("🏠 القائمة", "home")])
-        hint = "\nالقنوات نفسها: /channels" if sid in ("src_telegram", "src_calls") else ""
+        hint = "\nالقنوات نفسها: /channels" if sid in ("src_telegram", "src_calls") else "\nالمحافظ نفسها: /wallets" if sid == "src_copy" else ""
         return f"{sec.icon} <b>{_e(sec.ar)}</b>\nاضغط على أي إعداد لتغييره.{hint}", kb
 
     def setting_screen(self, key: str, proposed: Any = None) -> tuple[str, Keyboard]:

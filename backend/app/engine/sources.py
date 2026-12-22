@@ -17,9 +17,9 @@ from app.schemas.agents import MarketData
 from app.schemas.config import SnipeProfile, Source, SourceRules, TradingConfig
 
 LABELS = {Source.PUMPFUN: "Pump.fun launches", Source.DEX: "DEX coins", Source.TELEGRAM: "Telegram channels", Source.CALLS: "Call groups",
-          Source.MANUAL: "a manual buy"}
+          Source.COPY: "Copy trading", Source.MANUAL: "a manual buy"}
 
-SIGNAL_SOURCES = (Source.TELEGRAM, Source.CALLS)  # someone else picked the coin: no entry signal of ours, one buy per coin
+SIGNAL_SOURCES = (Source.TELEGRAM, Source.CALLS, Source.COPY)  # someone else picked the coin: no entry signal of ours, one buy per coin
 
 
 def source_of(profile: SnipeProfile | str | None) -> Source:
@@ -41,6 +41,14 @@ def source_config(cfg: TradingConfig, source: Source) -> TradingConfig:
     if r and r.max_top10_pct:
         update["safety_max_top10_pct"] = min(cfg.safety_max_top10_pct, r.max_top10_pct)
     return cfg.model_copy(update=update) if update else cfg
+
+
+def cap_buy(cfg: TradingConfig, source: Source, size_usd: float | None, sol_usd: float | None) -> TradingConfig:
+    """Apply the source's max per trade, when it has one, to the size the settings give."""
+    limit = getattr(rules_for(cfg, source), "max_buy_sol", 0)
+    if limit and (not sol_usd or (size_usd or 0) > limit * sol_usd):
+        return cfg.model_copy(update={"buy_amount_sol": limit})  # without a SOL price the entry is refused later on
+    return cfg
 
 
 def source_issues(cfg: TradingConfig, source: Source, m: MarketData) -> list[str]:

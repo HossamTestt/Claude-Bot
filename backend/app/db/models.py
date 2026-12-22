@@ -223,6 +223,7 @@ class Position(Base, TimestampMixin):
     strategy: Mapped[str] = mapped_column(String(16), default="STANDARD", server_default="STANDARD")
     profile: Mapped[str | None] = mapped_column(String(32))  # SNIPE profile the position was opened under
     source: Mapped[str | None] = mapped_column(String(16))  # schemas.config.Source
+    source_ref: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # copy trading: {"wallet", "signature"} of the copied buy
     # a partial take-profit: qty_raw is what is still held; cost_usd / entry_fees_usd stay those of the whole position
     partial_proceeds_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     partial_fees_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")

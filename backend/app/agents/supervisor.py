@@ -44,8 +44,9 @@ from app.engine.presets import load_preset
 from app.engine.reentry import IGNORED_EXITS, ClosedTrade, ReentryStage, ReentryView, reentry_decision
 from app.engine.safety import SafetyResult
 from app.engine.signal_lab import SignalLab
-from app.engine.sources import LABELS, SIGNAL_SOURCES, claim, claim_issue, claimed_by, is_held, release, rules_for, source_config, source_issues, source_of
+from app.engine.sources import LABELS, SIGNAL_SOURCES, cap_buy, claim, claim_issue, claimed_by, is_held, release, rules_for, source_config, source_issues, source_of
 from app.engine.calls import CallDesk
+from app.engine.copytrade import COPIED_SELL, CopyDesk
 from app.engine.technicals import analyze_technicals
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.dexscreener import parse_pair
@@ -120,6 +121,7 @@ class Supervisor(BaseAgent):
         self._token_lock = asyncio.Lock()  # two sources may see the same new coin at once: only one may insert it
         self._entry_lock = asyncio.Lock()  # one entry decision at a time: two sources must not both take the last free slot
         self.calls = CallDesk(self)
+        self.copy = CopyDesk(self)
         self.started_at: datetime | None = None
         self.scan_count = 0
         self.monitor_count = 0
@@ -218,8 +220,11 @@ class Supervisor(BaseAgent):
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
                 asyncio.create_task(self._loop("funds", self._funds_cycle, lambda: 45)),
                 asyncio.create_task(self._loop("calls", self.calls.cycle, lambda: 0.5)),
+                asyncio.create_task(self._loop("copy", self.copy.cycle, lambda: 0.3)),
+                asyncio.create_task(self._loop("copy_buys", self.copy.buy_cycle, lambda: 0.3)),
             ]
             self.calls.reader.start()
+            self.copy.watcher.start()
 
     async def chain_cycle(self) -> dict[str, int]:
         """Resolve stored on-chain discovery events (rate limited) into discovery-queue entries."""
@@ -290,6 +295,7 @@ class Supervisor(BaseAgent):
     async def stop(self) -> None:
         self._stopping.set()
         await self.calls.reader.stop()
+        await self.copy.watcher.stop()
         await self.svc.pumpportal.stop()
         if self.svc.chain_logs is not None:
             await self.svc.chain_logs.stop()
@@ -987,7 +993,7 @@ class Supervisor(BaseAgent):
             raise ValueError("price unknown")
         return Candidate(mint=mint, symbol=base.get("symbol"), name=base.get("name"), discovery_source="signal", market=md, signals=[]), md.source == "pumpfun_curve"
 
-    async def buy_signal(self, mint: str, source: Source, why: str) -> str:
+    async def buy_signal(self, mint: str, source: Source, why: str, ref: dict[str, str] | None = None) -> str:
         """Buy a coin someone else picked, if it passes the safety checks and the limits. Returns what happened, in words."""
         if self.svc.risk.halted:
             return f"skipped: buying is stopped ({self.svc.risk.halt_reason})"
@@ -1031,7 +1037,7 @@ class Supervisor(BaseAgent):
         self._entry_reason[mint] = why
         # a coin on the curve needs the launch profile: its liquidity is read from the curve while the trade is open
         profile = SnipeProfile.PUMP_FUN_EARLY_LAUNCH if on_curve and cfg.strategy == Strategy.SNIPE else None
-        if await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=profile, entry_issues=[], source=source):
+        if await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=profile, entry_issues=[], source=source, ref=ref):
             return "bought"
         async with self.svc.db.session() as s:
             state = (await s.get(Opportunity, opp_id)).state
@@ -1045,12 +1051,14 @@ class Supervisor(BaseAgent):
 
     async def evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
                                  profile: SnipeProfile | None = None, entry_issues: list[str] | None = None,
-                                 source: Source | None = None) -> bool:
+                                 source: Source | None = None, ref: dict[str, str] | None = None) -> bool:
+        """`ref`: what the trade was copied from, kept on the position."""
         async with self._entry_lock:
-            return await self._evaluate_and_enter(opp_id, token_id, c, sec, ana, profile, entry_issues, source)
+            return await self._evaluate_and_enter(opp_id, token_id, c, sec, ana, profile, entry_issues, source, ref)
 
     async def _evaluate_and_enter(self, opp_id: int, token_id: int, c: Candidate, sec: SecurityReport, ana: AnalysisReport,
-                                  profile: SnipeProfile | None, entry_issues: list[str] | None, source: Source | None) -> bool:
+                                  profile: SnipeProfile | None, entry_issues: list[str] | None, source: Source | None,
+                                  ref: dict[str, str] | None) -> bool:
         source = source or source_of(profile)
         cfg = source_config(self.cfg, source)
         broker = self.execution_broker(source)
@@ -1076,6 +1084,7 @@ class Supervisor(BaseAgent):
         if why_not:
             return await self._refuse_entry(opp_id, c, "; ".join(why_not), {"source": source.value})
         pf, _ = await self._portfolio(mode)
+        cfg = cap_buy(cfg, source, position_cap_usd(pf, strategy_params(cfg, profile=profile), cfg), pf.sol_price_usd)
         dec = self.svc.risk.approve_entry(c, sec, ana, pf, cfg, profile=profile, entry_issues=entry_issues, signal_only=source in SIGNAL_SOURCES)
         label = c.symbol or c.mint[:8]
         async with self.svc.db.session() as s:
@@ -1123,7 +1132,7 @@ class Supervisor(BaseAgent):
 
         async with self.svc.db.session() as s:
             prop = TradeProposal(opportunity_id=opp_id, token_id=token_id, side="BUY", mode=broker.mode, size_usd=dec.size_usd, reason="ENTRY",
-                                 status="PENDING", risk_decision={**dec.model_dump(mode="json"), "source": source.value})
+                                 status="PENDING", risk_decision={**dec.model_dump(mode="json"), "source": source.value, "ref": ref})
             s.add(prop)
             if cfg.mode == TradingMode.APPROVAL:
                 prop.expires_at = datetime.now(UTC) + timedelta(seconds=cfg.proposal_ttl_seconds)
@@ -1283,7 +1292,7 @@ class Supervisor(BaseAgent):
                                stop_loss_price_usd=fill.fill_price_usd * (1 - rules["stop_loss_pct"] / 100),
                                take_profit_price_usd=fill.fill_price_usd * (1 + rules["target"] / 100) if rules["target"] else None,
                                exit_params=rules, tp_done=0,
-                               strategy=strategy, profile=profile, source=source.value, entry_liquidity_usd=c.market.liquidity_usd)
+                               strategy=strategy, profile=profile, source=source.value, source_ref=decision.get("ref"), entry_liquidity_usd=c.market.liquidity_usd)
                 s.add(pos)
                 await s.flush()
                 if order_id:
@@ -1486,6 +1495,15 @@ class Supervisor(BaseAgent):
             return await self.close_position(position_id, "TAKE_PROFIT", price)
         return await self.close_position(position_id, PARTIAL_REASON, price, share=share, level=level)
 
+    async def copy_sell(self, position_id: int, share: float) -> bool:
+        """The copied wallet sold: sell the same part. No take-profit level is used up and the stop stays where it is."""
+        async with self.svc.db.session() as s:
+            p = await s.get(Position, position_id)
+            price, done = p.last_price_usd, p.tp_done or 0
+        if share >= 1:
+            return await self.close_position(position_id, COPIED_SELL, price)
+        return await self.close_position(position_id, PARTIAL_REASON, price, share=share, level=done)
+
     async def close_position(self, position_id: int, reason: str, price: float | None = None, share: float = 1.0,
                              level: int = 0) -> bool:
         """Sell the position (share < 1: a partial profit, the rest stays open)."""
@@ -1538,16 +1556,18 @@ class Supervisor(BaseAgent):
                 return False
             gross = fill.notional_usd or 0.0
             p.qty_raw = str(max(0, int(p.qty_raw) - int(fill.in_amount_raw)))
+            took_profit = level > (p.tp_done or 0)  # else: a copied sell, which can be at a loss
             p.status, p.partial_at, p.tp_done = "OPEN", datetime.now(UTC), level
             p.partial_proceeds_usd = (p.partial_proceeds_usd or 0.0) + gross
             p.partial_fees_usd = (p.partial_fees_usd or 0.0) + fill.fee_usd
-            p.stop_loss_price_usd = max(p.stop_loss_price_usd, p.entry_price_usd)
+            if took_profit:
+                p.stop_loss_price_usd = max(p.stop_loss_price_usd, p.entry_price_usd)
             if p.mode == "PAPER":
                 acc = await paper_account(s, self.cfg.paper_starting_balance_usd)
                 acc.cash_usd += gross - fill.fee_usd
             symbol, mint, mode = p.token.symbol, p.token.mint, p.mode
-        self.notify(f"💰 <b>بيع جزء من {html.escape(symbol or mint[:6])}</b> [{mode}] بـ ${gross:,.2f}\nالباقي لسه مفتوح، ووقف الخسارة اتنقل لسعر الدخول.")
-        await self.svc.logger.log("INFO", "EXECUTOR", "position_partial", f"{symbol}: partial profit ${gross:.2f}, stop moved to break-even",
+        self.notify(f"💰 <b>بيع جزء من {html.escape(symbol or mint[:6])}</b> [{mode}] بـ ${gross:,.2f}\nالباقي لسه مفتوح" + ("، ووقف الخسارة اتنقل لسعر الدخول." if took_profit else "."))
+        await self.svc.logger.log("INFO", "EXECUTOR", "position_partial", f"{symbol}: " + (f"partial profit ${gross:.2f}, stop moved to break-even" if took_profit else f"sold a part for ${gross:.2f}, as the copied wallet did"),
                                   {"position_id": position_id, "order_id": order_id})
         return True
 
@@ -1575,7 +1595,7 @@ class Supervisor(BaseAgent):
         self._exec_prices.pop(position_id, None)
         held = (datetime.now(UTC) - opened_at).total_seconds() / 60 if opened_at else 0
         reason_ar = {"TAKE_PROFIT": "هدف الربح", "TRAILING_STOP": "trailing stop", "STOP_LOSS": "وقف الخسارة", "MAX_HOLD": "انتهى وقت الصفقة",
-                     "MANUAL": "قفل يدوي", "BREAKEVEN_STOP": "وقف عند سعر الدخول", "STALLED": "الصفقة واقفة", "EMERGENCY": "إيقاف طوارئ", "LIQUIDITY_DROP": "السيولة انهارت", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason, reason)
+                     "MANUAL": "قفل يدوي", COPIED_SELL: "المحفظة المنسوخة باعت", "BREAKEVEN_STOP": "وقف عند سعر الدخول", "STALLED": "الصفقة واقفة", "EMERGENCY": "إيقاف طوارئ", "LIQUIDITY_DROP": "السيولة انهارت", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason, reason)
         self.notify(f"{'✅' if pnl > 0 else '🔴'} <b>بيع {html.escape(symbol or mint[:6])}</b> [{pstrat} · {pmode}]\n"
                     f"النتيجة {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} ({pnl / cost * 100 if cost else 0:+.1f}%) · {reason_ar} · بعد {held:.0f} دقيقة")
         kind = {"STOP_LOSS": "STOP_LOSS_HIT", "TAKE_PROFIT": "TAKE_PROFIT_HIT", "TRAILING_STOP": "TRAILING_STOP_HIT"}.get(reason)
@@ -1633,7 +1653,7 @@ class Supervisor(BaseAgent):
                     t = await s.get(Transaction, tx.id)
                     t.status, t.confirmed_at = "CONFIRMED", datetime.now(UTC)
                 if reason == PARTIAL_REASON:
-                    await self._finish_partial(pos_id, fill, order_id, int((prop.risk_decision or {}).get("tp_done") or 1))
+                    await self._finish_partial(pos_id, fill, order_id, int((prop.risk_decision or {}).get("tp_done", 1)))
                 else:
                     await self._finish_close(pos_id, reason, fill, order_id)
                 out["closed"] += 1
@@ -1879,6 +1899,7 @@ class Supervisor(BaseAgent):
             stage, rmsg, _first = await self._reentry_check(prop_token_id, c, ana.score, ta)
             if stage != ReentryStage.READY:
                 issues.append(f"re-entry {stage.value}: {rmsg}")
+        cfg = cap_buy(cfg, source, position_cap_usd(pf, strategy_params(cfg, profile=profile), cfg), pf.sol_price_usd)
         dec = self.svc.risk.approve_entry(c, sec, ar, pf, cfg, profile=profile, entry_issues=issues, signal_only=source in SIGNAL_SOURCES)
         own = source_issues(cfg, source, c.market)
         if own:

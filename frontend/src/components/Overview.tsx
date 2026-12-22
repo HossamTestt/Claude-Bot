@@ -22,6 +22,7 @@ export const EXIT_LABEL: Record<string, string> = {
   TAKE_PROFIT: "Take profit",
   TRAILING_STOP: "Trailing stop",
   STOP_LOSS: "Stop loss",
+  COPIED_SELL: "Copied wallet sold",
   MAX_HOLD: "Time limit",
   BREAKEVEN_STOP: "Stop at entry price",
   STALLED: "Going nowhere",

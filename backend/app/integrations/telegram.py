@@ -57,6 +57,8 @@ COMMANDS = [
     ("newpool", "شراء الـ pools الجديدة: /newpool on أو off"),
     ("channels", "قنوات وجروبات الـ calls"),
     ("channel", "ضيف قناة: /channel add calls @name"),
+    ("wallets", "المحافظ اللي بتنسخها"),
+    ("wallet", "ضيف محفظة: /wallet add العنوان"),
     ("presets", "إعداداتك المحفوظة: حمّل واحدة"),
     ("preset", "احفظ أو غيّر: /preset save my-scalp"),
     ("set", "غيّر إعداد: /set amount 20"),
@@ -312,7 +314,7 @@ class TelegramBot(SettingsMenu):
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume, "stopbuy": self.cmd_stopbuy,
-            "channels": self.cmd_channels, "channel": self.cmd_channel,
+            "channels": self.cmd_channels, "channel": self.cmd_channel, "wallets": self.cmd_wallets, "wallet": self.cmd_wallet,
             "presets": self.cmd_presets, "preset": self.cmd_preset, "pl": self.cmd_preset_button,
             "block": self.cmd_block, "unblock": self.cmd_unblock, "blocked": self.cmd_blocked,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
@@ -611,6 +613,22 @@ class TelegramBot(SettingsMenu):
             raise ValueError(e.errors()[0]["msg"]) from None
         await self.send(chat_id, f"✅ {_e(ref)} " + ("اتضافت. الحساب اللي بيقرا لازم يكون مشترك فيها. المصدر تجريبي (PAPER) لحد ما تغيّره من /settings"
                                                     if act == "add" else "اتشالت."), self.menu_keyboard())
+
+    async def cmd_wallets(self, chat_id: int, _: list[str]) -> None:
+        st = self.sup.copy.status()
+        lines = [f"{'✅' if r['ok'] else '⚠️'} <code>{_e(r['ref'])}</code> ({_e(r['note'])})" for r in st["channels"]]
+        recent = [f"• {_e(r['title'])}: <code>{_e(r['mint'][:8])}</code> {_e(r['result'][:120])}" for r in st["recent"][:5]]
+        await self.send(chat_id, f"👥 نسخ المحافظ: <b>{_e(st['reader']['state'])}</b> {_e(st['reader']['detail'])}\n"
+                        + ("\n".join(lines) or "مفيش محافظ. ضيف واحدة: /wallet add العنوان")
+                        + ("\n\n<b>آخر الحركات</b>\n" + "\n".join(recent) if recent else ""), self.menu_keyboard())
+
+    async def cmd_wallet(self, chat_id: int, args: list[str]) -> None:
+        act = args[0].lower() if args else ""
+        if act not in ("add", "remove") or len(args) != 2:
+            raise ValueError("الصيغة: /wallet add العنوان  أو  /wallet remove العنوان")
+        w = await self.sup.copy.set_wallet(args[1], act == "add", "TELEGRAM")
+        await self.send(chat_id, f"✅ <code>{_e(w)}</code> " + ("اتضافت. النسخ تجريبي (PAPER) لحد ما تغيّره من /settings" if act == "add" else
+                                                               "اتشالت. لو فيه صفقة مفتوحة منها، بيعها لسه بيتنسخ."), self.menu_keyboard())
 
     async def cmd_presets(self, chat_id: int, _: list[str]) -> None:
         rows = self.sup.svc.presets.list()

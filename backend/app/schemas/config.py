@@ -82,6 +82,7 @@ class Source(StrEnum):
     DEX = "dex"  # pools and pairs found by the scanner, graduated coins included
     TELEGRAM = "telegram"  # a coin address posted in a Telegram channel
     CALLS = "calls"  # called in call groups, optionally by several of them
+    COPY = "copy_wallets"  # a wallet the user follows bought it
     MANUAL = "manual"  # bought by hand from Telegram: no settings of its own
 
 
@@ -143,12 +144,38 @@ class CallRules(ChannelRules):
     window_minutes: float = Field(10, gt=0, le=1440)  # ...within this time
 
 
+def wallet_address(text: str) -> str:
+    from solders.pubkey import Pubkey
+
+    t = text.strip().removeprefix("https://solscan.io/account/").split("?")[0].strip("/")
+    try:
+        Pubkey.from_string(t)
+    except ValueError:
+        raise ValueError(f"{text.strip()[:60]!r} is not a Solana wallet address") from None
+    return t
+
+
+class CopyRules(SourceRules):
+    """Copies the buys of the wallets, with the user's own amount."""
+    wallets: list[str] = Field(default_factory=list, max_length=20)
+    max_buy_sol: float = Field(0, ge=0, le=100)  # never more than this per trade, whatever the amount settings say (0 = no extra cap)
+    delay_seconds: float = Field(0, ge=0, le=600)  # wait this long after their buy
+    min_trade_sol: float = Field(0.05, ge=0, le=1000)  # ignore their buys below this
+    copy_sells: bool = True  # sell the same part when they sell
+
+    @field_validator("wallets")
+    @classmethod
+    def _wallets(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(wallet_address(w) for w in v))
+
+
 class SourcesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     pumpfun: SourceRules = Field(default_factory=SourceRules)
     dex: SourceRules = Field(default_factory=SourceRules)
     telegram: ChannelRules = Field(default_factory=ChannelRules)
     calls: CallRules = Field(default_factory=CallRules)
+    copy_wallets: CopyRules = Field(default_factory=CopyRules)
 
     @model_validator(mode="after")
     def _one_list(self) -> SourcesConfig:

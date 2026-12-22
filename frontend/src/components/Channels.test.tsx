@@ -8,6 +8,7 @@ describe("Channels", () => {
     const posts: unknown[] = [];
     const state = {
       reader: { state: "LOGIN_NEEDED", detail: "run the script" },
+      wallets: { state: "CONNECTED", detail: "1 of 1 wallets" },
       channels: [{ source: "calls", ref: "@alpha", title: "Alpha", ok: true, note: "listening" }, { source: "telegram", ref: "@other", title: null, ok: false, note: "x" }],
       recent: [{ at: "t", channel: "@alpha", title: "Alpha", source: "calls", mint: "MintMintMint", result: "skipped: liquidity" }],
     };
@@ -31,6 +32,18 @@ describe("Channels", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("not a Telegram channel");
     expect(box).toHaveValue("bad name");
+  });
+
+  it("shows copied wallets with their own connection, not the Telegram one", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      reader: { state: "LOGIN_NEEDED", detail: "" }, wallets: { state: "CONNECTED", detail: "1 of 1 wallets" },
+      channels: [{ source: "copy_wallets", ref: "WalletAddress", title: null, ok: true, note: "listening" }], recent: [],
+    }), { status: 200 })));
+    render(<Channels source="copy_wallets" />);
+    expect(await screen.findByText("Connected, 1 of 1 wallets")).toBeInTheDocument();
+    expect(screen.queryByText(/Login needed/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Wallet address")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove WalletAddress" })).toBeInTheDocument();
   });
 
   it("paths", () => {
