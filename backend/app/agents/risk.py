@@ -409,7 +409,10 @@ class RiskManager(BaseAgent):
             # profile rules (filters, entry signal, re-entry engine) are computed by the profile functions in this module
             # and engine/launch.py; Risk refuses when they were not run or reported any issue
             checks["profile"] = str(profile) if profile else None
-            check("profile_known", profile is not None and str(profile) in {p.value for p in cfg.snipe_profiles},
+            allowed = {p.value for p in cfg.snipe_profiles}
+            if cfg.scalp_enabled:  # coins already sniped, or picked by the user: only those are routed here while it is off
+                allowed.add(SnipeProfile.DEX_SCALPING.value)
+            check("profile_known", profile is not None and str(profile) in allowed,
                   f"Profile {profile} not enabled")
             check("profile_rules", entry_issues is not None and not entry_issues,
                   "Profile rules: " + ("not evaluated" if entry_issues is None else "; ".join(entry_issues[:4])))

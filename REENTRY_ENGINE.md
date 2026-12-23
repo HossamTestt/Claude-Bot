@@ -18,6 +18,9 @@ Tokens traded in the last `snipe_token_window_hours` stay on the scan's watch li
 | MANUAL, EMERGENCY, EMERGENCY_CLOSE, LIQUIDITY_DROP | No automatic re-entry inside the window |
 | DEMO_END, DEMO_RESET | Ignored (bookkeeping) |
 
+## Snipe first, scalp after
+With `scalp_enabled` on, a coin that was sniped and sold in the last `snipe_token_window_hours` is routed to DEX_SCALPING (it needs a chart, a pullback and a bounce), even when that profile is off for first buys. This includes coins sniped on the Pump.fun curve, once they trade in a DEX pool. All safety checks still apply.
+
 ## Before a re-entry is allowed
 1. Cooldown has passed. Re-entries stay at or below `scalp_max_reentries`.
 2. Liquidity is at least `reentry_min_liquidity_ratio` × the liquidity at the last entry.

@@ -1,7 +1,8 @@
 """Where a coin came from, and the rule that no coin is bought twice from different sources.
 
 The first source to buy a coin claims it (table token_claims), in the same transaction that approves the order and before
-the order is sent. From then on only that source may buy it again. PAPER and LIVE are claimed separately, so a source being
+the order is sent. From then on only that source may buy it again (exception: a launch sniped on the Pump.fun curve and
+sold may be scalped later in its DEX pool). PAPER and LIVE are claimed separately, so a source being
 tested on paper never blocks a real one. A manual buy claims a free coin too, but is never blocked by a claim: it is the
 user's own decision (a coin that is still held is refused before that).
 """
@@ -75,6 +76,8 @@ async def claim_issue(s: AsyncSession, token_id: int, mode: str, source: Source,
     c = await s.get(TokenClaim, (token_id, mode))
     if c is None or source in (Source.MANUAL, c.source) or _old(c, since) or (picked and c.source == Source.MANUAL):
         return None
+    if source == Source.DEX and c.source == Source.PUMPFUN and await _launch_trade_over(s, token_id, mode):
+        return None  # sniped on the bonding curve and sold: the scanner may scalp it in its DEX pool
     return f"already bought by {LABELS.get(Source(c.source), c.source)}: no other source may buy it again"
 
 
@@ -105,6 +108,11 @@ async def release(s: AsyncSession, token_id: int, mode: str) -> None:
 
 async def is_held(s: AsyncSession, token_id: int, mode: str) -> bool:
     return (await s.execute(select(Position.id).where(Position.token_id == token_id, Position.mode == mode, Position.status != "CLOSED").limit(1))).first() is not None
+
+
+async def _launch_trade_over(s: AsyncSession, token_id: int, mode: str) -> bool:
+    return (await s.execute(select(Position.id).where(Position.token_id == token_id, Position.mode == mode, Position.status == "CLOSED",
+                                                      Position.source == Source.PUMPFUN.value).limit(1))).first() is not None
 
 
 def _old(c: TokenClaim, since: datetime | None) -> bool:

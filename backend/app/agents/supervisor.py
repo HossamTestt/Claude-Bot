@@ -141,6 +141,7 @@ class Supervisor(BaseAgent):
         self.mood = MarketMood()  # breadth of the scanned market (engine/mood.py)
         self.lab = SignalLab(svc.db)  # follows the price after every signal (engine/signal_lab.py)
         self.armed: dict[str, entry_timing.ArmedEntry] = {}  # coins with a signal, waiting for a better entry
+        self.pool_watch: dict[str, datetime] = {}  # fresh pools to look at again -> when they got liquidity
         self.pinned_notes: dict[str, dict[str, str]] = {}  # coin you picked → last decision, shown on the dashboard
         self.launch_stats: dict[str, int] = {"tracked": 0, "snapshots": 0, "evaluated": 0, "qualified": 0}
         self._exec_prices: dict[int, deque[float]] = {}  # recent executable prices per open SNIPE position (volatility)
@@ -459,7 +460,7 @@ class Supervisor(BaseAgent):
                 with contextlib.suppress(Exception):  # graduated tokens / new pools from the queue that were never evaluated
                     backlog = [m for m in await self.svc.scout.queue.dex_backlog(now, cfg.discovery_queue_max_age_minutes,
                                                                                  cfg.discovery_backlog_per_scan) if m not in held and m not in pend]
-            extra = list(dict.fromkeys([*self.armed, *pinned, *watch, *scalp_targets.keys(), *reentry_watch, *backlog]))
+            extra = list(dict.fromkeys([*self.armed, *pinned, *(self._pools_due(cfg, now) if snipe else []), *watch, *scalp_targets.keys(), *reentry_watch, *backlog]))
             try:
                 cands = await self.svc.scout.scan(cfg, skip, extra_mints=extra)
             except Exception as e:
@@ -546,7 +547,14 @@ class Supervisor(BaseAgent):
         is_pinned = snipe and c.mint in self.pinned_mints()
         if snipe:
             profile, why = classify_dex_profile(c, cfg, pinned=is_pinned)
-            snipe_blockers = dex_profile_filters(profile, c, sec, cfg, pinned=is_pinned) if profile else [f"no SNIPE profile: {why}"]
+            # a coin we already sniped is scalped (chart, pullback, bounce), not sniped again; without a chart it could never re-enter
+            again = (profile in (None, SnipeProfile.NEW_POOL) and cfg.scalp_enabled and (c.market.dex_id or "").lower() != "pumpfun"
+                     and await self._sniped_before(token_id))
+            if again:
+                profile = SnipeProfile.DEX_SCALPING
+            snipe_blockers = (dex_profile_filters(profile, c, sec, cfg, pinned=is_pinned or again) if profile
+                              else [f"no SNIPE profile: {why}"])
+            self._watch_pool(c, profile, snipe_blockers, cfg)
             if is_pinned and snipe_blockers:
                 if (c.market.dex_id or "").lower() == "pumpfun":
                     self._pin_note(c.mint, "watching", "still on the Pump.fun bonding curve: judged by the on-chain launch rules")
@@ -664,6 +672,36 @@ class Supervisor(BaseAgent):
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
         out["entries"] += 1 if entered else 0
         return out
+
+    async def _sniped_before(self, token_id: int) -> bool:
+        broker = self.execution_broker(Source.DEX)
+        async with self.svc.db.session() as s:
+            return (await s.execute(select(Position.id).where(
+                Position.token_id == token_id, Position.strategy == Strategy.SNIPE.value, Position.status == "CLOSED",
+                Position.mode == (broker.mode if broker else self.cfg.mode.value),
+                Position.closed_at >= datetime.now(UTC) - timedelta(hours=self.cfg.snipe_token_window_hours)).limit(1))).first() is not None
+
+    MAX_POOLS_WATCHED = 200
+    MAX_POOLS_PER_SCAN = 10
+
+    def _watch_pool(self, c: Candidate, profile: SnipeProfile | None, blockers: list[str], cfg: TradingConfig) -> None:
+        """Discovery offers a pool once. Keep the ones that are only too young, or that pass the filters without a signal yet."""
+        age = c.age_minutes
+        if profile == SnipeProfile.NEW_POOL and age is not None and (age < cfg.new_pool_min_age_minutes or not blockers):
+            self.pool_watch[c.mint] = datetime.now(UTC) - timedelta(minutes=age)
+            while len(self.pool_watch) > self.MAX_POOLS_WATCHED:
+                self.pool_watch.pop(next(iter(self.pool_watch)))
+        else:
+            self.pool_watch.pop(c.mint, None)
+
+    def _pools_due(self, cfg: TradingConfig, now: datetime) -> list[str]:
+        """Watched pools inside the age window, newest first."""
+        def age(at: datetime) -> float:
+            return (now - at).total_seconds() / 60
+
+        self.pool_watch = {m: at for m, at in self.pool_watch.items() if age(at) <= cfg.new_pool_max_age_minutes}
+        due = [m for m, at in self.pool_watch.items() if age(at) >= cfg.new_pool_min_age_minutes]
+        return sorted(due, key=self.pool_watch.__getitem__, reverse=True)[:self.MAX_POOLS_PER_SCAN]
 
     def _confirm_entry(self, mint: str, price: float, profile: SnipeProfile | None, sig_ok: bool = True) -> tuple[bool, str]:
         now = datetime.now(UTC)
@@ -1892,7 +1930,8 @@ class Supervisor(BaseAgent):
         profile = SnipeProfile(prop_profile) if snipe and prop_profile else None
         if snipe and issues is None and profile is not None:
             ta = await self._technicals(c)
-            issues = dex_profile_filters(profile, c, sec, self.cfg, pinned=mint in self.pinned_mints())  # as the scan did
+            again = profile == SnipeProfile.DEX_SCALPING and await self._sniped_before(prop_token_id)
+            issues = dex_profile_filters(profile, c, sec, self.cfg, pinned=mint in self.pinned_mints() or again)  # as the scan did
             ok, msg = dex_profile_signal(profile, c, self.cfg, ta)
             if not ok:
                 issues.append(msg)
