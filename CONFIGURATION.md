@@ -281,6 +281,12 @@ The **Demo** tab (or `/demo_start 300 6` in Telegram) starts a fresh paper accou
 for the given hours, trades with the current strategy, stops opening trades when time is up and
 closes what is still open. Results stay visible in the tab and in `/demo`.
 
+## Old scan data
+
+Once an hour the bot deletes scan records older than 3 days (`KEEP_DAYS` in `app/engine/cleanup.py`) for coins that were never
+bought or proposed. A running demo keeps its records until it ends. Trades, orders, transfers, signal results, errors and
+everything about traded coins are kept. The database file stops growing, but it does not get smaller.
+
 ## Telegram bot
 
 1. In Telegram, open **@BotFather** → `/newbot` → choose a name → copy the token.

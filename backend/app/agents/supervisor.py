@@ -34,7 +34,7 @@ from app.db.models import (
     TradeProposal,
     Transaction,
 )
-from app.engine import entry_timing, lifecycle
+from app.engine import cleanup, entry_timing, lifecycle
 from app.engine.brokers import Fill, LiveBroker, swap_cost_lamports
 from app.engine.launch import LaunchTracker, TrackedLaunch, curve_issues, evaluate_launch, is_terminal
 from app.engine.lifecycle import State
@@ -219,6 +219,7 @@ class Supervisor(BaseAgent):
                 asyncio.create_task(self._loop("monitor", self.monitor_cycle, lambda: self.cfg.monitor_interval_seconds)),
                 asyncio.create_task(self._loop("signal_lab", lambda: self.lab.cycle(self.svc.jupiter, self.cfg), lambda: 15)),
                 asyncio.create_task(self._loop("housekeeping", self.housekeeping, lambda: 30)),
+                asyncio.create_task(self._loop("cleanup", self.cleanup_cycle, lambda: 3600)),
                 asyncio.create_task(self._loop("funds", self._funds_cycle, lambda: 45)),
                 asyncio.create_task(self._loop("calls", self.calls.cycle, lambda: 0.5)),
                 asyncio.create_task(self._loop("copy", self.copy.cycle, lambda: 0.3)),
@@ -226,6 +227,15 @@ class Supervisor(BaseAgent):
             ]
             self.calls.reader.start()
             self.copy.watcher.start()
+
+    async def cleanup_cycle(self) -> int:
+        """Delete old scan data (engine/cleanup.py)."""
+        d = self.svc.config.runtime.get("demo") or {}
+        start = datetime.fromisoformat(d["started_at"]) if d.get("phase") == "RUNNING" else None
+        n = await cleanup.delete_old_scans(self.svc.db, datetime.now(UTC), start)
+        if n:
+            await self.svc.logger.log("INFO", self.name, "old_scans_deleted", f"Deleted {n} old scan records")
+        return n
 
     async def chain_cycle(self) -> dict[str, int]:
         """Resolve stored on-chain discovery events (rate limited) into discovery-queue entries."""

@@ -104,7 +104,7 @@ class AnalysisResult(Base, TimestampMixin):
     __tablename__ = "analysis_results"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     token_id: Mapped[int] = mapped_column(ForeignKey("tokens.id", ondelete="CASCADE"), index=True)
-    snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id", ondelete="SET NULL"))
+    snapshot_id: Mapped[int | None] = mapped_column(ForeignKey("market_snapshots.id", ondelete="SET NULL"), index=True)
     score: Mapped[float] = mapped_column(Float)
     tier: Mapped[str] = mapped_column(String(16))  # REJECT | WATCHLIST | OPPORTUNITY | HIGH_PRIORITY
     confidence: Mapped[float] = mapped_column(Float)
@@ -121,8 +121,8 @@ class Opportunity(Base, TimestampMixin):
     state: Mapped[str] = mapped_column(String(32), index=True)
     score: Mapped[float | None] = mapped_column(Float)
     tier: Mapped[str | None] = mapped_column(String(16))
-    security_check_id: Mapped[int | None] = mapped_column(ForeignKey("security_checks.id", ondelete="SET NULL"))
-    analysis_id: Mapped[int | None] = mapped_column(ForeignKey("analysis_results.id", ondelete="SET NULL"))
+    security_check_id: Mapped[int | None] = mapped_column(ForeignKey("security_checks.id", ondelete="SET NULL"), index=True)
+    analysis_id: Mapped[int | None] = mapped_column(ForeignKey("analysis_results.id", ondelete="SET NULL"), index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     token: Mapped[Token] = relationship(lazy="joined")
 
