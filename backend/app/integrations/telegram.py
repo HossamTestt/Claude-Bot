@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import html
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,7 @@ from sqlalchemy import select
 
 from app.db.models import Position, SystemLog, Token, TradeProposal
 from app.engine.portfolio import open_pnl
+from app.integrations.telegram_en import to_english
 from app.integrations.telegram_settings import SettingsMenu
 from app.schemas.config import SettingsMode, Source, Strategy
 
@@ -75,6 +77,7 @@ COMMANDS = [
     ("unblock", "شيل من الحظر: /unblock العنوان"),
     ("blocked", "قائمة المحظورين"),
     ("resume", "استئناف التداول بعد الإيقاف"),
+    ("lang", "اللغة: عربي أو إنجليزي"),
     ("help", "شرح الأوامر"),
 ]
 
@@ -155,10 +158,23 @@ class TelegramBot(SettingsMenu):
             self.health.ok(0)
         return body.get("result")
 
+    def translator(self, chat_id: int) -> Callable[[str], str]:
+        return to_english if self.lang(chat_id) == "en" else str
+
+    def lang(self, chat_id: int) -> str:
+        return (self.sup.svc.config.runtime.get("telegram_lang") or {}).get(str(chat_id), "ar")
+
+    async def _send_commands(self, chat_id: int) -> None:
+        """The command list behind Telegram's menu button, in the language of this chat."""
+        tr = self.translator(chat_id)
+        await self.call("setMyCommands", {"commands": [{"command": c, "description": tr(d)} for c, d in COMMANDS],
+                                          "scope": {"type": "chat", "chat_id": chat_id}})
+
     async def edit(self, chat_id: int, message_id: int, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
-        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text[:4000], "parse_mode": "HTML"}
+        tr = self.translator(chat_id)
+        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": tr(text)[:4000], "parse_mode": "HTML"}
         if keyboard:
-            payload["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in keyboard]}
+            payload["reply_markup"] = {"inline_keyboard": [[{"text": tr(t), "callback_data": d} for t, d in row] for row in keyboard]}
         try:
             await self.call("editMessageText", payload)
         except RuntimeError as e:  # "message is not modified" etc.: not an error worth showing
@@ -166,9 +182,10 @@ class TelegramBot(SettingsMenu):
                 await self.send(chat_id, text, keyboard)
 
     async def send(self, chat_id: int, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
-        payload: dict[str, Any] = {"chat_id": chat_id, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": True}
+        tr = self.translator(chat_id)
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": tr(text)[:4000], "parse_mode": "HTML", "disable_web_page_preview": True}
         if keyboard:
-            payload["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in keyboard]}
+            payload["reply_markup"] = {"inline_keyboard": [[{"text": tr(t), "callback_data": d} for t, d in row] for row in keyboard]}
         await self.call("sendMessage", payload)
 
     def notify(self, text: str, keyboard: list[list[tuple[str, str]]] | None = None) -> None:
@@ -194,6 +211,9 @@ class TelegramBot(SettingsMenu):
         me = await self.call("getMe")
         self.bot_username = me.get("username")
         await self.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]})
+        for cid in self.allowed:
+            with contextlib.suppress(RuntimeError):  # a chat that never wrote to the bot yet
+                await self._send_commands(cid)
         await self.call("deleteWebhook", {"drop_pending_updates": False})
 
     async def _poll_loop(self) -> None:
@@ -252,7 +272,7 @@ class TelegramBot(SettingsMenu):
             [("🎯 Snipe ✅" if snipe else "🎯 Snipe", "snipe"), ("🛡 Standard ✅" if not snipe else "🛡 Standard", "standard")],
             [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
             [("💰 الرصيد", "balance"), ("📥 إيداع", "deposit")],
-            [("⚙️ الإعدادات", "sh"), ("🎯 عملاتي", "scalps")],
+            [("⚙️ الإعدادات", "sh"), ("🎯 عملاتي", "scalps"), ("🌐 English", "lang")],
             [("🆕 Pools جديدة ✅" if "NEW_POOL" in [str(p) for p in self.sup.cfg.snipe_profiles] else "🆕 Pools جديدة ❌", "newpool:toggle")],
             *([[("📝 طلبات الموافقة", "proposals")]] if st.get("mode") == "APPROVAL" else []),
             [("✋ وقّف الشراء", "stopbuy") if not st.get("halted") else ("✅ استئناف التداول", "resume"), ("🛑 إيقاف طوارئ", "kill")],
@@ -309,7 +329,7 @@ class TelegramBot(SettingsMenu):
 
     async def dispatch(self, chat_id: int, cmd: str, args: list[str]) -> None:
         handlers = {
-            "start": self.cmd_menu, "startbot": self.cmd_menu, "menu": self.cmd_menu, "help": self.cmd_help, "status": self.cmd_status,
+            "start": self.cmd_menu, "startbot": self.cmd_menu, "menu": self.cmd_menu, "help": self.cmd_help, "lang": self.cmd_lang, "status": self.cmd_status,
             "positions": self.cmd_positions, "trades": self.cmd_trades, "demo": self.cmd_demo, "demo_start": self.cmd_demo_start,
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
@@ -360,6 +380,17 @@ class TelegramBot(SettingsMenu):
         st = self.sup.status()
         halt = f"\n🛑 التداول متوقف: {_e(st['halt_reason'])}" if st["halted"] else ""
         return f"🤖 <b>GROK BOT</b> · {_e(st['mode'])} · {_e(st.get('strategy'))}{halt}\nاختار من القائمة:"
+
+    async def cmd_lang(self, chat_id: int, args: list[str]) -> None:
+        """/lang en, /lang ar, or /lang (and the button) for the other one."""
+        want = args[0].lower() if args else "ar" if self.lang(chat_id) == "en" else "en"
+        if want not in ("ar", "en"):
+            raise ValueError("/lang ar · /lang en")
+        langs = self.sup.svc.config.runtime.get("telegram_lang") or {}
+        await self.sup.svc.config.set_runtime(telegram_lang={**langs, str(chat_id): want})
+        await self.cmd_menu(chat_id, [])
+        with contextlib.suppress(RuntimeError):
+            await self._send_commands(chat_id)
 
     async def cmd_help(self, chat_id: int, _: list[str]) -> None:
         lines = ["<b>الأوامر</b>"] + [f"/{c} — {_e(d)}" for c, d in COMMANDS]

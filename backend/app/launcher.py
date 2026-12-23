@@ -31,7 +31,7 @@ LOCK_PORT = 47821  # held while running, so a second launcher exits
 POLL_SECONDS = 10
 MAX_AGE_SECONDS = 300  # a start request sent while the computer was off must not start the bot hours later
 START_WORDS = {"/startbot", "startbot", "start bot", "شغل البوت", "شغّل البوت"}
-KEYBOARD = {"inline_keyboard": [[{"text": "▶️ شغّل البوت", "callback_data": "startbot"}]]}
+KEYBOARD = {"inline_keyboard": [[{"text": "▶️ شغّل البوت · Start bot", "callback_data": "startbot"}]]}
 
 
 def backend_up() -> bool:
@@ -81,10 +81,10 @@ class Launcher:
         self.call("sendMessage", chat_id=chat_id, text=text[:4000], **({"reply_markup": KEYBOARD} if button else {}))
 
     def announce(self) -> None:
-        self.call("setMyCommands", commands=[{"command": "startbot", "description": "شغّل البوت"}])
+        self.call("setMyCommands", commands=[{"command": "startbot", "description": "شغّل البوت · Start the bot"}])
         for chat_id in self.chats:
             try:
-                self.send(chat_id, "⚪️ الجهاز شغال والبوت مقفول.")
+                self.send(chat_id, "⚪️ الجهاز شغال والبوت مقفول.\nThe computer is on and the bot is off.")
             except RuntimeError as e:  # one unreachable chat must not hide the button from the others
                 log.warning("announce: %s", self.clean(e))
 
@@ -117,12 +117,12 @@ class Launcher:
             wanted = " ".join((msg.get("text") or "").lower().split()) in START_WORDS
             fresh = time.time() - int(msg.get("date", 0)) <= MAX_AGE_SECONDS
         if not wanted:
-            self.send(chat_id, "⚪️ البوت مقفول، الأمر ده ماتنفذش. شغّله الأول:")
+            self.send(chat_id, "⚪️ البوت مقفول، الأمر ده ماتنفذش. شغّله الأول:\nThe bot is off, so nothing was done. Start it first:")
             return False
         if not fresh:
-            self.send(chat_id, "الطلب ده قديم (الجهاز كان مقفول). لو لسه عايز تشغّل البوت دوس تاني:")
+            self.send(chat_id, "الطلب ده قديم (الجهاز كان مقفول). لو لسه عايز تشغّل البوت دوس تاني:\nThat request is old. Tap again if you still want to start the bot:")
             return False
-        self.send(chat_id, "⏳ بشغّل البوت بنفس الإعدادات الحالية… دقيقة أو اتنين.", button=False)
+        self.send(chat_id, "⏳ بشغّل البوت بنفس الإعدادات الحالية… دقيقة أو اتنين.\nStarting the bot with the current settings, a minute or two.", button=False)
         # Confirm this update first, or the backend would receive it again.
         self.call("getUpdates", offset=self.offset, timeout=0, limit=1)
         log.info("start requested")
@@ -131,7 +131,7 @@ class Launcher:
             log.info("bot started")
             return True  # the backend sends its own "running" message with the menu
         log.error("start failed: %s", self.clean(error))
-        self.send(chat_id, f"❌ البوت ماشتغلش:\n{self.clean(error)}")
+        self.send(chat_id, f"❌ البوت ماشتغلش · The bot did not start:\n{self.clean(error)}")
         return False
 
     def run(self) -> None:
