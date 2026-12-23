@@ -24,6 +24,7 @@ from app.engine.funds import (
     parse_amount_sol,
 )
 from app.engine.wallet import WalletError, WalletSigner
+from app.integrations.solana_rpc import RpcError, RpcRejected
 
 SOL = 1_000_000_000
 DEST = str(Keypair().pubkey())
@@ -264,6 +265,40 @@ async def test_timeout_leaves_submitted_then_reconcile_settles_it(funds, db):
     assert await funds.reconcile() == 1
     async with db.session() as s:
         assert (await s.execute(select(FundTransfer))).scalar_one().status == "CONFIRMED"
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_is_not_reported_as_a_failed_withdrawal(funds, monkeypatch):
+    seen = iter([None, None])  # not visible at first, then confirmed
+
+    async def lost(raw):
+        raise RpcError("timeout")
+
+    async def status(sig):
+        return next(seen, {"confirmationStatus": "confirmed", "err": None})
+    monkeypatch.setattr(funds.rpc, "send", lost)
+    monkeypatch.setattr(funds.rpc, "signature_status", status)
+    assert (await funds.withdraw_with_phrase(SOL // 2, WITHDRAW_CONFIRMATION_PHRASE))["status"] == "CONFIRMED"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_withdrawal_failed(funds, monkeypatch):
+    async def refused(raw):
+        raise RpcRejected("simulation failed")
+    funds.rpc.status = None
+    monkeypatch.setattr(funds.rpc, "send", refused)
+    assert (await funds.withdraw_with_phrase(SOL // 2, WITHDRAW_CONFIRMATION_PHRASE))["status"] == "FAILED"
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawal_that_lands_in_the_last_block_is_not_called_expired(funds, monkeypatch):
+    seen = iter([None])  # not visible on the first look; confirmed on the look after the deadline
+
+    async def status(sig):
+        return next(seen, {"confirmationStatus": "confirmed", "err": None})
+    monkeypatch.setattr(funds.rpc, "signature_status", status)
+    funds.rpc.block_height = 10_000
+    assert (await funds.withdraw_with_phrase(SOL // 2, WITHDRAW_CONFIRMATION_PHRASE))["status"] == "CONFIRMED"
 
 
 @pytest.mark.asyncio

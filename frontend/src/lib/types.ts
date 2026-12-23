@@ -282,7 +282,7 @@ export interface Dashboard {
   risk_events: { id: number; kind: string; severity: string; message: string; at: string | null }[];
   performance: Performance;
   equity_curve: { t: string | null; equity: number }[];
-  review?: { by_profile: ReviewRow[]; by_exit: ReviewRow[] };
+  review?: { by_profile: ReviewRow[]; by_source?: ReviewRow[]; by_exit: ReviewRow[] };
   integrations: Integration[];
   config: Record<string, unknown>;
 }

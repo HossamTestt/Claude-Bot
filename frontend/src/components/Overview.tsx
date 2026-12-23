@@ -18,6 +18,15 @@ export const PROFILE_LABEL: Record<string, string> = {
   STANDARD: "Standard",
 };
 
+export const SOURCE_LABEL: Record<string, string> = {
+  pumpfun: "Pump.fun launches",
+  dex: "DEX coins",
+  telegram: "Telegram channels",
+  calls: "Call groups",
+  copy_wallets: "Copy trading",
+  manual: "Bought by you",
+};
+
 export const EXIT_LABEL: Record<string, string> = {
   TAKE_PROFIT: "Take profit",
   TRAILING_STOP: "Trailing stop",
@@ -177,6 +186,7 @@ function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: bool
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <CoinLink mint={p.mint} symbol={p.symbol ?? "?"} onOpen={onOpen} className="text-[15px] font-semibold text-bone" />
         {(p.profile || p.strategy) && <span className="text-[13px] text-ai">{PROFILE_LABEL[p.profile ?? p.strategy ?? ""] ?? p.profile}</span>}
+        {p.source && <span className="text-[13px] text-muted">from {SOURCE_LABEL[p.source] ?? p.source}</span>}
         <span className="text-[13px] text-faint">{usd(p.cost_usd)} opened {ago(p.opened_at)}</span>
         {p.trailing_active && <span className="text-[13px] text-cyanx">trailing stop on</span>}
         {p.partial_at && <span className="text-[13px] text-cyanx">part sold for {usd(p.partial_proceeds_usd)}</span>}
@@ -210,6 +220,7 @@ function PositionRail({ p, busy, onClose, onOpen }: { p: PositionRow; busy: bool
 export function ReviewPanel({ review, loaded = true }: { review: Dashboard["review"] | undefined; loaded?: boolean }) {
   const prof = review?.by_profile ?? [];
   const exits = review?.by_exit ?? [];
+  const chips = [{ title: "Where the coins came from", rows: review?.by_source ?? [], label: SOURCE_LABEL }, { title: "How trades ended", rows: exits, label: EXIT_LABEL }];
   return (
     <Panel title="What's working" note="Closed trades by profile, so you can see which kind of trade earns and which loses">
       {!loaded ? <Empty>Loading…</Empty> : prof.length === 0 ? <Empty>No closed trades yet. Results show up here after the first exit.</Empty> : (
@@ -232,18 +243,20 @@ export function ReviewPanel({ review, loaded = true }: { review: Dashboard["revi
               ))}
             </tbody>
           </table>
-          <div>
-            <div className="mb-2 text-[13px] text-muted">How trades ended</div>
+          {chips.filter((c) => c.rows.length > 0).map((c) => (
+          <div key={c.title}>
+            <div className="mb-2 text-[13px] text-muted">{c.title}</div>
             <ul className="flex flex-wrap gap-2 text-[13px]">
-              {exits.map((r) => (
+              {c.rows.map((r) => (
                 <li key={r.name} className="rounded-lg bg-ink-800 px-3 py-1.5">
-                  <span className="text-bone">{EXIT_LABEL[r.name] ?? r.name}</span>{" "}
+                  <span className="text-bone">{c.label[r.name] ?? r.name}</span>{" "}
                   <span className="num text-muted">{r.trades}</span>{" "}
                   <span className={`num ${tone(r.pnl_usd)}`}>{signedUsd(r.pnl_usd)}</span>
                 </li>
               ))}
             </ul>
           </div>
+          ))}
           <p className="text-[12px] text-faint">Paper results are an upper bound: real fills would be slower and worse.</p>
         </div>
       )}

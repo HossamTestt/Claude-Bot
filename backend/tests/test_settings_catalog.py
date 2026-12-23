@@ -48,3 +48,9 @@ def test_risky_changes():
     assert cat.is_risky("sources.dex.paper", True, False) and not cat.is_risky("sources.dex.paper", False, True)
     assert cat.patch("sources.dex.paper", False) == {"sources": {"dex": {"paper": False}}}
     assert cat.patch("filters.min_liquidity_usd", 5) == {"filters": {"min_liquidity_usd": 5}}
+
+
+def test_settings_md_is_up_to_date():
+    from app.schemas.settings_doc import PATH, render
+
+    assert PATH.read_text(encoding="utf-8") == render(), "run: python -m app.schemas.settings_doc"

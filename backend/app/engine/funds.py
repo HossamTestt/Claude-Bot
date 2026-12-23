@@ -44,7 +44,7 @@ from app.db.session import Database
 from app.engine.config_store import ConfigStore
 from app.engine.wallet import WalletError, WalletSigner
 from app.integrations.jupiter import LAMPORTS_PER_SOL
-from app.integrations.solana_rpc import SolanaRpc
+from app.integrations.solana_rpc import RpcRejected, SolanaRpc
 
 log = logging.getLogger(__name__)
 
@@ -318,10 +318,11 @@ class FundsManager:
     async def _send_and_confirm(self, raw: str, sig: str, lvbh: int) -> tuple[str, str | None]:
         try:
             await self.rpc.send(raw)
-        except Exception as e:
-            st = await self._status(sig)
-            if not st:
+        except RpcRejected as e:
+            if not await self._status(sig):
                 return "FAILED", f"send failed: {type(e).__name__}"
+        except Exception as e:  # noqa: BLE001 - e.g. a timeout: it may have been accepted, so only the chain can tell
+            log.warning("sending withdrawal %s…: %s", sig[:12], type(e).__name__)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.confirm_timeout_s
         while loop.time() < deadline:
@@ -333,7 +334,7 @@ class FundsManager:
                     return "CONFIRMED", None
             else:
                 try:
-                    if lvbh and await self.rpc.get_block_height() > lvbh:
+                    if lvbh and await self.rpc.get_block_height() > lvbh and not await self.rpc.signature_status(sig):
                         return "EXPIRED", "blockhash expired before confirmation"
                 except Exception:
                     pass

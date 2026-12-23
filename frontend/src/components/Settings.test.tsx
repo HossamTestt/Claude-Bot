@@ -87,6 +87,14 @@ describe("Settings", () => {
     ask.mockRestore();
   });
 
+  it("opens the blacklist, in Basic mode too", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(
+      url.endsWith("schema") ? { sections: [] } : url.endsWith("blacklist") ? { tokens: {}, devs: {} } : { trading: { settings_mode: "BASIC" } }), { status: 200 })));
+    render(<Settings d={null} onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Blacklist" }));
+    expect(await screen.findByText("No blocked coins.")).toBeInTheDocument();
+  });
+
   it("helpers", () => {
     expect(toPatch({ "filters.a": 1, "filters.b": 2, c: 3 })).toEqual({ filters: { a: 1, b: 2 }, c: 3 });
     expect(isAllowedPath("config/schema")).toBe(true);

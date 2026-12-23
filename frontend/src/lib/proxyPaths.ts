@@ -10,6 +10,7 @@ const ALLOWED: RegExp[] = [
   /^integrations$/,
   /^config$/,
   /^config\/schema$/,
+  /^blacklist$/,
   /^presets$/,
   /^sources$/,
   /^sources\/channels$/,

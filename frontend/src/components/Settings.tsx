@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { Dashboard } from "@/lib/types";
+import { Blacklist } from "./Blacklist";
 import { Channels } from "./Channels";
+import { SOURCE_LABEL } from "./Overview";
 import { Presets } from "./Presets";
 import { Panel } from "./ui";
 
@@ -25,6 +27,7 @@ type Cfg = Record<string, unknown>;
 
 const LIVE = "live";
 const PRESETS = "presets";
+const BLACKLIST = "blacklist";
 const REAL_MONEY = "Let this source buy with real money? It does so only while live trading is authorized.";
 const isRealMoney = (key: string, on: unknown) => key.startsWith("sources.") && key.endsWith(".paper") && Boolean(on);
 const PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS";
@@ -43,6 +46,9 @@ const CHOICE_LABELS: Record<string, string> = {
   BASIC: "Basic",
   ADVANCED: "Advanced",
   TRADE: "Trade",
+  medium: "Medium",
+  high: "High",
+  veryHigh: "Very high",
   SCALP: "Scalp",
 };
 
@@ -63,13 +69,12 @@ export function toPatch(values: Record<string, unknown>): Cfg {
   return out;
 }
 
-const SOURCE_NAMES: Record<string, string> = { pumpfun: "Pump.fun launches", dex: "DEX coins", telegram: "Telegram channels", calls: "Call groups", copy_wallets: "Copy trading" }
 // settings sections with a list of channels or wallets under them
 const LISTS: Record<string, "telegram" | "calls" | "copy_wallets"> = { src_telegram: "telegram", src_calls: "calls", src_copy: "copy_wallets" };
 
 function realSources(cfg: Cfg): string {
   return Object.entries((cfg.sources ?? {}) as Record<string, Cfg>)
-    .filter(([, r]) => r.enabled && !r.paper).map(([k]) => SOURCE_NAMES[k] ?? k).join(", ");
+    .filter(([, r]) => r.enabled && !r.paper).map(([k]) => SOURCE_LABEL[k] ?? k).join(", ");
 }
 
 export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () => void }) {
@@ -206,7 +211,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
   const visible = basic
     ? sections.filter((s) => s.id === "basic" || s.id.startsWith("src_")).map((s) => (s.id === "basic" && mode ? { ...s, settings: [...s.settings, mode] } : s))
     : sections;
-  const current = visible.some((s) => s.id === open) || open === LIVE || open === PRESETS ? open : visible[0]?.id;
+  const current = visible.some((s) => s.id === open) || open === LIVE || open === PRESETS || open === BLACKLIST ? open : visible[0]?.id;
   const shown = q
     ? visible.map((s) => ({ ...s, settings: s.settings.filter((f) => f.label.toLowerCase().includes(q)) })).filter((s) => s.settings.length > 0)
     : visible.filter((s) => s.id === current);
@@ -229,6 +234,8 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
           })}
           <button type="button" aria-current={!q && current === PRESETS ? "true" : undefined} className={`${nav(!q && current === PRESETS)} shrink-0`}
             onClick={() => { setOpen(PRESETS); setQuery(""); }}>My presets</button>
+          <button type="button" aria-current={!q && current === BLACKLIST ? "true" : undefined} className={`${nav(!q && current === BLACKLIST)} shrink-0`}
+            onClick={() => { setOpen(BLACKLIST); setQuery(""); }}>Blacklist</button>
           <button type="button" aria-current={!q && current === LIVE ? "true" : undefined} className={`${nav(!q && current === LIVE)} shrink-0`}
             onClick={() => { setOpen(LIVE); setQuery(""); }}>Live trading (real money)</button>
         </nav>
@@ -251,6 +258,7 @@ export function Settings({ d, onChanged }: { d: Dashboard | null; onChanged: () 
             onChanged();
           }} />
         )}
+        {!q && current === BLACKLIST && <Blacklist />}
         {!q && current === LIVE && (
           <Panel title="Live trading (real money)">
             <div className="max-w-[70ch] space-y-3 text-[15px] text-muted">

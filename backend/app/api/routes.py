@@ -197,7 +197,7 @@ def _pos(p: Position) -> dict[str, Any]:
 
 
 def trade_review(closed: list[Position]) -> dict[str, Any]:
-    """Post-trade review: what each profile and each exit type actually produced (bookkeeping closes excluded)."""
+    """Post-trade review: what each profile, source and exit type actually produced (bookkeeping closes excluded)."""
     def bucket() -> dict[str, Any]:
         return {"trades": 0, "wins": 0, "pnl_usd": 0.0, "pnl_pct_sum": 0.0, "hold_min_sum": 0.0}
 
@@ -217,12 +217,15 @@ def trade_review(closed: list[Position]) -> dict[str, Any]:
 
     by_profile: dict[str, dict[str, Any]] = {}
     by_exit: dict[str, dict[str, Any]] = {}
+    by_source: dict[str, dict[str, Any]] = {}
     for p in closed:
         if p.exit_reason in ("DEMO_END", "DEMO_RESET"):
             continue
         add(by_profile.setdefault(p.profile or str(p.strategy or "STANDARD"), bucket()), p)
+        add(by_source.setdefault(p.source or "unknown", bucket()), p)
         add(by_exit.setdefault(p.exit_reason or "UNKNOWN", bucket()), p)
     return {"by_profile": sorted((done(k, v) for k, v in by_profile.items()), key=lambda r: -r["trades"]),
+            "by_source": sorted((done(k, v) for k, v in by_source.items()), key=lambda r: -r["trades"]),
             "by_exit": sorted((done(k, v) for k, v in by_exit.items()), key=lambda r: -r["trades"])}
 
 

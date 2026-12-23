@@ -7,6 +7,8 @@ There are two layers:
    **Settings** tab or through `PATCH /api/v1/config`. Values are validated against bounds, and
    invalid input is rejected. Changes apply from the next cycle.
 
+[SETTINGS.md](SETTINGS.md) lists every setting with its default and limits; this file explains the important ones.
+
 All defaults are *initial configurable values*. None of them has been validated as profitable or optimal.
 
 ## Trading modes
@@ -41,7 +43,7 @@ No setting exists for these: mint and freeze authority must be revoked, restrict
 a **sell is simulated** on-chain (unsigned, nothing is sent) with an existing holder's wallet. The simulation shows that
 holders can sell now; it cannot promise that they still can later.
 
-Blacklist (shared by everything): Telegram `/block token <address>`, `/block dev <address>`, `/unblock`, `/blocked`, or
+Blacklist (shared by everything): dashboard Settings > **Blacklist**, Telegram `/block token <address>`, `/block dev <address>`, `/unblock`, `/blocked`, or
 `GET`/`POST /api/v1/blacklist`.
 
 Stop buying: Telegram `/stopbuy` or **Stop buying** on the dashboard stops all new buys at once and keeps managing open
@@ -176,17 +178,17 @@ paper balance and blacklist are not part of a preset.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `min_score` / `watchlist_score` / `high_priority_score` | 80 / 70 / 90 | Analyst tier thresholds. Trades require ≥ `min_score`. |
-| `min_confidence` | 0.6 | Share of scoring weight that must have real data. |
+| `min_score` / `watchlist_score` / `high_priority_score` | 80 / 65 / 90 | Analyst tier thresholds. Trades require ≥ `min_score`. |
+| `min_confidence` | 0.7 | Share of scoring weight that must have real data. |
 | `weights.*` | see Settings | Factor weights (renormalised over the factors that have data). |
-| `max_position_pct` | 2 | Max % of equity per position. |
-| `max_position_usd` | 250 | Absolute per-position cap. |
+| `max_position_pct` | 1 | Max % of equity per position. |
+| `max_position_usd` | 10 | Absolute per-position cap. |
 | `max_portfolio_exposure_pct` | 10 | Max % of equity across all open positions. |
 | `max_open_positions` | 3 | Simultaneous positions. |
-| `stop_loss_pct` | 6 | Exit if price ≤ entry × (1 − 6%). |
-| `take_profit_pct` | 25 | Exit if price ≥ entry × (1 + 25%). |
-| `trailing_activation_pct` / `trailing_distance_pct` | 12 / 6 | After +12%, trail the high-water mark by 6%. The trailing stop only moves up. |
-| `max_hold_minutes` | 240 | Time-based exit. |
+| `stop_loss_pct` | 10 | Exit if price ≤ entry × (1 − 10%). |
+| `take_profit_pct` | 20 | Exit if price ≥ entry × (1 + 20%). |
+| `trailing_activation_pct` / `trailing_distance_pct` | 8 / 4 | After +8%, trail the high-water mark by 4%. The trailing stop only moves up. |
+| `max_hold_minutes` | 30 | Time-based exit. |
 | `max_daily_drawdown_pct` | 5 | Halts new entries when today's equity drop reaches this. |
 | `max_consecutive_losses` | 4 | Halts new entries after this many losing trades in a row. |
 | `max_daily_trades` | 20 | Entry count limit per UTC day. |
@@ -203,7 +205,7 @@ paper balance and blacklist are not part of a preset.
 | `paper_starting_balance_usd` | 10000 | Virtual balance (applies when a paper account is first created). |
 | `paper_extra_slippage_bps` | 50 | Conservative haircut on top of the real quote. |
 | `network_fee_lamports` | 105000 | Fee estimate per paper swap. |
-| `scan_interval_seconds` / `monitor_interval_seconds` | 45 / 10 | Loop cadence. |
+| `scan_interval_seconds` / `monitor_interval_seconds` | 10 / 10 | Loop cadence. |
 
 ## Integrations
 
@@ -271,7 +273,7 @@ from the last 30 curve transactions over RPC (PumpPortal's trade stream is meter
 so a busy public RPC may throttle it; bundle and creator checks need the sample to reach the creation slot,
 and the holder check sees only the 20 largest accounts. Paper results are an upper bound: prices are
 checked every 10 s, and in a real fast dump a stop can fill far below its level; MEV, priority fees and
-landing delays are not simulated.
+landing delays are only estimated (`network_fee_lamports`, `paper_execution_delay_ms`).
 
 ## Demo runs
 

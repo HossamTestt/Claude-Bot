@@ -65,6 +65,7 @@ def test_trade_review_groups_by_profile_and_exit():
     assert ps["PUMPSWAP_DEX"]["trades"] == 2 and ps["PUMPSWAP_DEX"]["win_rate"] == 0.5
     assert ps["PUMPSWAP_DEX"]["avg_pnl_pct"] == pytest.approx(2.5) and ps["PUMPSWAP_DEX"]["avg_hold_minutes"] == 7
     assert ps["DEX_SCALPING"]["trades"] == 1  # demo bookkeeping close ignored
+    assert [(x["name"], x["trades"]) for x in r["by_source"]] == [("unknown", len(r["by_exit"]) and sum(x["trades"] for x in r["by_exit"]))]
     assert {x["name"] for x in r["by_exit"]} == {"TAKE_PROFIT", "STOP_LOSS"}
 
 
