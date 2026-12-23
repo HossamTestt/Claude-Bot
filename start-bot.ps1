@@ -12,11 +12,11 @@ $alembic = Join-Path $backend ".venv\Scripts\alembic.exe"
 if (-not (Test-Path (Join-Path $backend ".env"))) { throw "backend\.env is missing. Copy .env.example to backend\.env and fill it in." }
 if (-not (Test-Path $python)) { throw "Python venv missing. See INSTALLATION.md (python -m venv .venv; pip install -r requirements-dev.txt)." }
 
-foreach ($port in 8000, 3000) {
-    if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) {
-        throw "Port $port is already in use. Is the bot already running? Close its window first."
-    }
-}
+function Test-PortUsed($port) { [bool](Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) }
+if (Test-PortUsed 8000) { throw "Port 8000 is already in use. Is the bot already running? Close its window first." }
+# The dashboard takes the first free port, so another project on 3000 does not block the bot.
+$dashPort = 3000..3010 | Where-Object { -not (Test-PortUsed $_) } | Select-Object -First 1
+if (-not $dashPort) { throw "Ports 3000 to 3010 are all in use: no free port for the dashboard." }
 
 Write-Host "Applying database migrations..."
 Push-Location $backend
@@ -45,9 +45,9 @@ if ($dashHost -ne "127.0.0.1" -and $authMode -eq "local-only") {
     throw "DASHBOARD_HOST=$dashHost opens the dashboard to the network: set DASHBOARD_USER and DASHBOARD_PASSWORD first."
 }
 Start-Process powershell -WorkingDirectory $frontend -ArgumentList "-NoExit", "-Command",
-    "`$Host.UI.RawUI.WindowTitle='GROK BOT dashboard'; `$env:DASHBOARD_AUTH_DISABLED='$authMode'; `$env:DASHBOARD_BIND_HOST='$dashHost'; npm start -- -p 3000 -H $dashHost"
+    "`$Host.UI.RawUI.WindowTitle='GROK BOT dashboard'; `$env:DASHBOARD_AUTH_DISABLED='$authMode'; `$env:DASHBOARD_BIND_HOST='$dashHost'; npm start -- -p $dashPort -H $dashHost"
 
 Write-Host ""
 Write-Host "Backend:   http://127.0.0.1:8000/health"
-Write-Host "Dashboard: http://localhost:3000"
+Write-Host "Dashboard: http://localhost:$dashPort"
 Write-Host "Telegram:  send /menu to your bot (if TELEGRAM_BOT_TOKEN is set in backend\.env)"

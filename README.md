@@ -142,6 +142,12 @@ npm ci
 npm run build && npm start      # open http://localhost:3000
 ```
 
+## Start it from Telegram (Windows)
+
+Run `install-launcher.ps1` once. From then on a small launcher starts with Windows and, while the bot is off, shows a start button in the
+bot's Telegram chat (or send `/startbot`). It runs `start-bot.ps1` with the current settings and cannot change them. The computer must be
+on, logged in, online and awake. Log: `backend/launcher.log`. Remove it with `install-launcher.ps1 -Remove`.
+
 ## Documentation
 
 - [INSTALLATION.md](INSTALLATION.md): setup on Windows, Linux, or macOS, and with Docker

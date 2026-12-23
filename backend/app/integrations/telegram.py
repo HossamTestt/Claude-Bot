@@ -309,7 +309,7 @@ class TelegramBot(SettingsMenu):
 
     async def dispatch(self, chat_id: int, cmd: str, args: list[str]) -> None:
         handlers = {
-            "start": self.cmd_menu, "menu": self.cmd_menu, "help": self.cmd_help, "status": self.cmd_status,
+            "start": self.cmd_menu, "startbot": self.cmd_menu, "menu": self.cmd_menu, "help": self.cmd_help, "status": self.cmd_status,
             "positions": self.cmd_positions, "trades": self.cmd_trades, "demo": self.cmd_demo, "demo_start": self.cmd_demo_start,
             "demo_stop": self.cmd_demo_stop, "snipe": self.cmd_snipe, "standard": self.cmd_standard, "pause": self.cmd_pause,
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
