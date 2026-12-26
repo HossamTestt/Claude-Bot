@@ -20,6 +20,28 @@ async def rows(db) -> dict[str, DiscoveredToken]:
 
 
 @pytest.mark.asyncio
+async def test_a_mint_inserted_by_another_loop_meanwhile_is_merged_not_an_error(db):
+    from sqlalchemy.exc import IntegrityError
+
+    q = DiscoveryQueue(db)
+    now = datetime.now(UTC)
+    orig, calls = q._upsert_once, []
+
+    async def racing(events):  # another loop stores the same new mint between our read and our commit
+        calls.append(1)
+        if len(calls) == 1:
+            await DiscoveryQueue(db).upsert([DiscoveryEvent("M1", "chain_pump_launch", now)])
+            raise IntegrityError("INSERT INTO discovery_queue", {}, Exception("UNIQUE constraint failed: discovery_queue.mint"))
+        return await orig(events)
+
+    q._upsert_once = racing
+    assert await q.upsert([DiscoveryEvent("M1", "dexscreener", now, symbol="AAA")]) == 0
+    r = (await rows(db))["M1"]
+    assert r.sources == ["chain_pump_launch", "dexscreener"] and r.symbol == "AAA"
+    assert q.stats["duplicates"] == 1 and q.stats["by_source"] == {"dexscreener": 1}
+
+
+@pytest.mark.asyncio
 async def test_duplicates_are_merged_and_every_source_is_remembered(db):
     q = DiscoveryQueue(db)
     now = datetime.now(UTC)

@@ -33,17 +33,21 @@ explained in [README.md](README.md#settings), the details are in [CONFIGURATION.
 | Trailing stop distance | مسافة الـ trailing | 25 % | above 0, up to 90 | `captain_trailing_distance_pct` |
 | Max holding time | أقصى مدة للصفقة | 720 min | above 0 | `captain_max_hold_minutes` |
 | Max open trades | أقصى صفقات مفتوحة | 5 | from 1, up to 50 | `captain_max_open_positions` |
+| Min buys in the last hour (0 = off) | أقل عدد مشترين في الساعة (0 = مقفول) | 100 | from 0 | `captain_min_buys_h1` |
+| Min buys / sells (0 = off) | الشرا أكتر من البيع بـ (0 = مقفول) | 1.2 x | from 0, up to 20 | `captain_min_buy_ratio` |
+| Only coins with a website or social media | لازم يكون ليها سوشيال ميديا | off | on, off | `captain_require_socials` |
 | Simple ways: stop buying at daily loss (0 = off) | الطرق البسيطة: وقّف الشراء عند خسارة يومية (0 = مقفول) | 100 $ | from 0 | `simple_daily_loss_usd` |
 
 ## Snatch & run
 
 | Setting | Arabic | Default | Allowed | Name in the API |
 |---|---|---|---|---|
-| Min holders | أقل عدد holders | 250 | from 0 | `snatch_min_holders` |
-| Min market cap | أقل ماركت كاب | 10000 $ | from 0 | `snatch_min_market_cap_usd` |
+| Min holders | أقل عدد holders | 50 | from 0 | `snatch_min_holders` |
+| Min market cap | أقل ماركت كاب | 0 $ | from 0 | `snatch_min_market_cap_usd` |
 | Max market cap (0 = no limit) | أقصى ماركت كاب (0 = مفيش حد) | 0 $ | from 0 | `snatch_max_market_cap_usd` |
 | Buy amount | ادخل بـ | 20 $ | above 0 | `snatch_buy_usd` |
-| Take profit at | اكسب كام % | 25 % | above 0, up to 1000 | `snatch_take_profit_pct` |
+| Buy while going down: 5-min drop at least (0 = off) | يشتري وهي نازلة: نزلت في 5 دقايق (0 = مقفول) | 5 % | from 0, up to 50 | `snatch_buy_dip_pct` |
+| Take profit at | اكسب كام % | 30 % | above 0, up to 1000 | `snatch_take_profit_pct` |
 | Stop-loss enabled | الستوب لوز شغال | off | on, off | `snatch_stop_loss_enabled` |
 | Stop-loss | الستوب لوز | 15 % | above 0, up to 90 | `snatch_stop_loss_pct` |
 | Max holding time | أقصى مدة للصفقة | 60 min | above 0 | `snatch_max_hold_minutes` |

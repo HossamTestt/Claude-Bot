@@ -72,6 +72,7 @@ class FakeToken:
     wallets: list[str] = field(default_factory=lambda: [wallet_address() for _ in range(4)])  # ordinary holders
     extensions: list[dict[str, Any]] = field(default_factory=list)  # Token-2022, as jsonParsed
     new_pool: bool = False  # listed by GeckoTerminal's new_pools feed (a pool that just got liquidity)
+    socials: list[str] = field(default_factory=list)  # DexScreener "info": website / X / Telegram links
 
 
 def uptrend_closes(price: float, n: int = 40, step: float = 0.004) -> list[float]:
@@ -201,6 +202,9 @@ class FakeMarket:
             "priceChange": {"m5": t.chg_m5, "h1": t.chg_h1, "h24": t.chg_h1},
             "liquidity": {"usd": t.liquidity} if t.liquidity is not None else {}, "marketCap": t.mcap, "fdv": t.mcap,
             "pairCreatedAt": created,
+            **({"info": {"websites": [{"url": u} for u in t.socials if "t.me" not in u and "x.com" not in u],
+                         "socials": [{"type": "x" if "x.com" in u else "telegram", "url": u} for u in t.socials if "t.me" in u or "x.com" in u]}}
+               if t.socials else {}),
         }
 
     def _dex(self, path: str) -> httpx.Response:

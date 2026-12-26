@@ -59,6 +59,9 @@ SECTIONS: tuple[Section, ...] = (
         S("captain_trailing_distance_pct", "Trailing stop distance", "مسافة الـ trailing", 1, "%", 1, 90),
         S("captain_max_hold_minutes", "Max holding time", "أقصى مدة للصفقة", 30, "min", 1, 10_080),
         S("captain_max_open_positions", "Max open trades", "أقصى صفقات مفتوحة", 1, "", 1, 50, "up"),
+        S("captain_min_buys_h1", "Min buys in the last hour (0 = off)", "أقل عدد مشترين في الساعة (0 = مقفول)", 10, "", 0, 10_000, "down"),
+        S("captain_min_buy_ratio", "Min buys / sells (0 = off)", "الشرا أكتر من البيع بـ (0 = مقفول)", 0.1, "x", 0, 10, "down"),
+        S("captain_require_socials", "Only coins with a website or social media", "لازم يكون ليها سوشيال ميديا"),
         S("simple_daily_loss_usd", "Simple ways: stop buying at daily loss (0 = off)", "الطرق البسيطة: وقّف الشراء عند خسارة يومية (0 = مقفول)", 10, "$", 0, 100_000, "up0"),
     )),
     Section("snatch", "🎯", "Snatch & run", "انتش واجري", (
@@ -66,6 +69,7 @@ SECTIONS: tuple[Section, ...] = (
         S("snatch_min_market_cap_usd", "Min market cap", "أقل ماركت كاب", 1000, "$", 0, 10_000_000, "down"),
         S("snatch_max_market_cap_usd", "Max market cap (0 = no limit)", "أقصى ماركت كاب (0 = مفيش حد)", 10_000, "$", 0, 100_000_000),
         S("snatch_buy_usd", "Buy amount", "ادخل بـ", 5, "$", 1, 10_000, "up"),
+        S("snatch_buy_dip_pct", "Buy while going down: 5-min drop at least (0 = off)", "يشتري وهي نازلة: نزلت في 5 دقايق (0 = مقفول)", 1, "%", 0, 50),
         S("snatch_take_profit_pct", "Take profit at", "اكسب كام %", 5, "%", 1, 1000),
         S("snatch_stop_loss_enabled", "Stop-loss enabled", "الستوب لوز شغال", risk="off"),
         S("snatch_stop_loss_pct", "Stop-loss", "الستوب لوز", 1, "%", 1, 90, "up"),

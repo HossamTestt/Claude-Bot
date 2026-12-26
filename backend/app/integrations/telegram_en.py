@@ -445,13 +445,11 @@ SOL). هتابعه تلقائي. | SOL). I will keep checking it.
 ✅ عدّت كل قواعد البوت. | ✅ Passed all of the bot's rules.
 حجم الشراء الافتراضي: $ | Default buy size: $
 التداول متوقف بسبب حد المخاطرة: | Trading is stopped by a risk limit:
-أقصى مبلغ للصفقة الواحدة $ | The most for one trade is $
 (من الإعدادات). | (from the settings).
 عندك صفقة مفتوحة على العملة دي بالفعل. | You already have an open trade on this coin.
 وصلت لأقصى عدد صفقات مفتوحة ( | You reached the maximum number of open trades (
 وصلت لأقصى عدد صفقات مفتوحة لـ | You reached the maximum number of open trades for
 وصلت لحد الصفقات اليومي ( | You reached the daily trade limit (
-المبلغ يتخطى حد التعرّض للمحفظة (المتاح $ | The amount is over the limit for money in open trades (available $
 العملة دي مينفعش تتشترى: | This coin cannot be bought:
 التحليل قديم (أكتر من 10 دقايق). ابعت العنوان تاني. | The analysis is old (more than 10 minutes). Send the address again.
 التداول متوقف: | Trading is stopped:
@@ -483,6 +481,49 @@ SOL). هتابعه تلقائي. | SOL). I will keep checking it.
 مفيش حد | no limit
 ⏹ اقفل الطريقة دي | ⏹ Switch this way off
 ▶️ شغّل | ▶️ Start
+الإجمالي: | Total:
+ · بتتقفل… |  · closing…
+ · قيمتها دلوقتي |  · worth now
+ مقدرتش أقفلهم دلوقتي، هيتعاد المحاولة. |  could not be closed now, will retry.
+دخلت بـ | bought for
+</b> بكام دولار؟ اكتب المبلغ (مثال: 20). | </b> for how many dollars? Type the amount (example: 20).
+</b> صفقة مفتوحة بسعر السوق دلوقتي. البوت هيكمل يشتري عادي. | </b> open trades at market price now. The bot keeps buying as usual.
+المبلغ لازم يكون بين 1 و 100,000 دولار. | The amount must be between 1 and 100,000 dollars.
+المبلغ لازم يكون رقم بالدولار، مثال: 20 | The amount must be a number in dollars, example: 20
+خسرانة | losing
+كسبانة | winning
+ده مش عقد عملة. ابعت عنوان العملة، أو دوس إلغاء. | That is not a coin contract. Send the coin address, or tap Cancel.
+✅ أيوه، اقفلهم | ✅ Yes, close them
+✅ الصفقات اللي اتقفلت: | ✅ Trades closed:
+✏️ اكتب المبلغ | ✏️ Type the amount
+❌ اقفل # | ❌ Close #
+💵 عايز تشتري <b> | 💵 Buy <b>
+📈 <b>صفقاتي المفتوحة</b> | 📈 <b>My open trades</b>
+📈 صفقاتي | 📈 My trades
+🔄 تحديث | 🔄 Refresh
+🛒 ابعت عقد العملة (العنوان أو لينك فيه العنوان). | 🛒 Send the coin contract (the address, or a link with it).
+🛒 اشتري عملة | 🛒 Buy a coin
+🧹 إنهاء الصفقات المفتوحة | 🧹 Close all open trades
+🧹 اقفل كل الصفقات | 🧹 Close all trades
+🧹 متأكد؟ هبيع <b> | 🧹 Sure? I will sell <b>
+% أو أكتر في 5 دقايق · | % or more in 5 minutes ·
+بيشتري وهي نازلة | Buys while it is going down
+ · ⏳ العمر: |  · ⏳ Age:
+ · 📊 الماركت كاب: |  · 📊 Market cap:
+ يوم |  days
+LP محروق/مقفول: | LP burnt/locked:
+المطوّر: | Dev:
+☠️ RugCheck بيقول إنها اتسرقت | ☠️ RugCheck flags it as rugged
+⛔ مفتوح | ⛔ active
+❓ مش معروف | ❓ unknown
+🌐 مفيش سوشيال ميديا | 🌐 No social media
+💧 السيولة: | 💧 Liquidity:
+💵 السعر: $ | 💵 Price: $
+💸 ضريبة: | 💸 Tax:
+📈 التغير: 5د | 📈 Change: 5m
+📊 الماركت كاب: | 📊 Market cap:
+🔁 حجم التداول: 1س | 🔁 Volume: 1h
+🛒 شرا / بيع (1س): | 🛒 Buys / sells (1h):
 🎯 الاستراتيجية: | 🎯 Strategy:
 🧭 بيدوّر في: | 🧭 Looks in:
 مفيش | none

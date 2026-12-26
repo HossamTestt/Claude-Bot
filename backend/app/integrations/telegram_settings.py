@@ -147,10 +147,12 @@ def parse_value(key: str, raw: str) -> Any:
 
 # The two simple ways to trade: the few settings their screen shows (the rest are in the advanced settings).
 SIMPLE = {
-    "captain": (SimpleStyle.CAPTAIN, "🧢 الكابتن معتمد", ("captain_min_holders", "captain_min_market_cap_usd", "captain_max_market_cap_usd",
-                                                       "captain_buy_usd", "captain_stop_loss_enabled")),
-    "snatch": (SimpleStyle.SNATCH, "🎯 انتش واجري", ("snatch_min_holders", "snatch_min_market_cap_usd", "snatch_max_market_cap_usd",
-                                                    "snatch_buy_usd", "snatch_take_profit_pct", "snatch_stop_loss_enabled")),
+    "captain": (SimpleStyle.CAPTAIN, "🧢 الكابتن معتمد", ("captain_min_holders", "captain_min_buys_h1", "captain_min_buy_ratio",
+                                                       "captain_min_market_cap_usd", "captain_max_market_cap_usd", "captain_require_socials",
+                                                       "captain_buy_usd", "captain_take_profit_pct", "captain_stop_loss_enabled")),
+    "snatch": (SimpleStyle.SNATCH, "🎯 انتش واجري", ("snatch_min_holders", "snatch_buy_dip_pct", "snatch_min_market_cap_usd",
+                                                    "snatch_max_market_cap_usd", "snatch_buy_usd", "snatch_take_profit_pct",
+                                                    "snatch_stop_loss_enabled")),
 }
 SIMPLE_OF = {k: name for name, (_, _, keys) in SIMPLE.items() for k in keys}
 SIMPLE_KEY_PREFIXES = ("captain_", "snatch_", "simple_")
@@ -163,6 +165,7 @@ class SettingsMenu:
 
     def _init_settings(self) -> None:
         self.awaiting: dict[int, tuple[str, float]] = {}  # chat -> (setting waiting for a typed value, deadline)
+        self.buy_wait: dict[int, tuple[str, float]] = {}  # chat -> (mint key, or "" while the contract is awaited; deadline)
 
     async def _show(self, chat_id: int, message_id: int, text: str, kb: Keyboard) -> None:
         if message_id:
@@ -182,7 +185,7 @@ class SettingsMenu:
             if isinstance(v, bool):
                 kb.append([(f"{'✅' if v else '❌'} {cat.BY_KEY[k].ar}", f"sp:{k}:{'off' if v else 'on'}")])
             else:
-                shown = "مفيش حد" if k.endswith("max_market_cap_usd") and not v else fmt(k, v)
+                shown = "مفيش حد" if k.endswith("market_cap_usd") and not v else "مقفول" if not v else fmt(k, v)
                 kb.append([(f"{cat.BY_KEY[k].ar}: {shown}", f"ss:{k}")])
         kb.append([("⏹ اقفل الطريقة دي", f"st:{name}:off")] if on else [(f"▶️ شغّل {title}", f"st:{name}:on")])
         kb.append([("🏠 القائمة", "home")])
@@ -190,7 +193,8 @@ class SettingsMenu:
             plan = (f"جني الربح +{c.captain_take_profit_pct:g}% · الـ trailing من +{c.captain_trailing_activation_pct:g}%"
                     f" ويبيع لو نزل {c.captain_trailing_distance_pct:g}%")
         else:
-            plan = f"بيبيع عند +{c.snatch_take_profit_pct:g}% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ"
+            dip = f"بيشتري وهي نازلة {c.snatch_buy_dip_pct:g}% أو أكتر في 5 دقايق · " if c.snatch_buy_dip_pct else ""
+            plan = f"{dip}بيبيع عند +{c.snatch_take_profit_pct:g}% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ"
         state = "شغال ✅" if on else "مش شغال"
         loss = f"\nبيوقف الشراء لو خسر ${c.simple_daily_loss_usd:,.0f} في اليوم." if c.simple_daily_loss_usd else ""
         return (f"<b>{_e(title)}</b> · {state}\nبيشتري أي عملة مش نصب وفيها بيع وشرا، من أي مصدر.\n{_e(plan)}{loss}\n"
@@ -305,6 +309,7 @@ class SettingsMenu:
 
     async def on_settings_callback(self, chat_id: int, message_id: int, cmd: str, args: list[str]) -> None:
         self.awaiting.pop(chat_id, None)
+        self.buy_wait.pop(chat_id, None)
         key = args[0] if args else ""
         if cmd == "sc" and key in cat.SECTION_BY_ID:
             page = int(args[1]) if len(args) > 1 and args[1].isdigit() else 0

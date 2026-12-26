@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from app.agents.risk import classify_dex_profile, dex_profile_filters, position_cap_usd, sol_exposure_room_usd
+from app.agents.risk import classify_dex_profile, dex_profile_filters, position_cap_usd
 from app.db.models import (
     AnalysisResult,
     Opportunity,
@@ -91,13 +91,6 @@ async def default_size_usd(sup: Supervisor, profile: SnipeProfile) -> float:
     return max(1.0, position_cap_usd(pf, sp, sup.cfg) or 0.0)
 
 
-def max_size_usd(sup: Supervisor, profile: SnipeProfile) -> float:
-    cfg = sup.cfg
-    if cfg.buy_amount_sol:  # 5% above it, so a small move of the SOL price does not refuse the amount just offered
-        return cfg.buy_amount_sol * (sup.sol_price or 0.0) * 1.05
-    return float(strategy_params(cfg, Strategy.SNIPE, profile)["max_position_usd"])
-
-
 async def analyze_mint(sup: Supervisor, mint: str) -> Analysis:
     from solders.pubkey import Pubkey
 
@@ -143,24 +136,87 @@ async def analyze_mint(sup: Supervisor, mint: str) -> Analysis:
                     "", ana.score)
 
 
+def _money(v: float | None) -> str:
+    if v is None:
+        return "?"
+    for div, unit in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= div:
+            return f"${v / div:.3g}{unit}"
+    return f"${v:,.0f}"
+
+
+def _chg(v: float | None) -> str:
+    return "?" if v is None else f"{'🟢' if v >= 0 else '🔴'}{v:+.1f}%"
+
+
+def _age(minutes: float | None) -> str:
+    if minutes is None:
+        return "?"
+    if minutes < 60:
+        return f"{minutes:.0f} د"
+    if minutes < 48 * 60:
+        return f"{minutes / 60:.1f} س"
+    return f"{minutes / 1440:.0f} يوم"
+
+
+def _flag(f: dict[str, Any], key: str) -> str:
+    if key not in f:
+        return "❓ مش معروف"
+    return "⛔ مفتوح" if f.get(key) else "✅ مقفول"
+
+
+def _social_label(url: str) -> str:
+    u = url.lower()
+    if "x.com/" in u or "twitter.com/" in u:
+        return "X"
+    if "t.me/" in u or "telegram." in u:
+        return "Telegram"
+    if "discord" in u:
+        return "Discord"
+    return "Website"
+
+
 def describe(a: Analysis, size_usd: float) -> str:
-    m = a.candidate.market
+    """The coin card, like the scanner bots show it: market, trading, holders, contract safety, socials, links."""
+    c, m, f = a.candidate, a.candidate.market, a.security.verified_facts or {}
     e = html.escape
-    lines = [f"🔎 <b>{e(a.symbol or a.mint[:8])}</b> · {'على الـ bonding curve' if a.kind == 'CURVE' else 'على DEX'}",
-             f"<code>{e(a.mint)}</code>"]
-    nums = []
-    if m.price_usd:
-        nums.append(f"السعر ${m.price_usd:.8g}")
-    if m.market_cap_usd:
-        nums.append(f"الماركت كاب ${m.market_cap_usd:,.0f}")
-    if m.liquidity_usd:
-        nums.append(f"السيولة ${m.liquidity_usd:,.0f}")
-    if nums:
-        lines.append(" · ".join(nums))
-    if a.sec_holders is not None:
-        lines.append(f"Holders: {a.sec_holders}")
+    where = "على الـ bonding curve (Pump.fun)" if a.kind == "CURVE" else f"على DEX ({e(m.dex_id or '?')})"
+    title = f"{e(c.name)} ({e(a.symbol)})" if c.name and a.symbol and c.name != a.symbol else e(a.symbol or a.mint[:8])
+    lines = [f"🔎 <b>{title}</b> · {where}", f"<code>{e(a.mint)}</code>", ""]
+    lines.append(f"💵 السعر: ${m.price_usd:.8g} · 📊 الماركت كاب: {_money(m.market_cap_usd or m.fdv_usd)}" if m.price_usd
+                 else f"📊 الماركت كاب: {_money(m.market_cap_usd or m.fdv_usd)}")
+    lines.append(f"💧 السيولة: {_money(m.liquidity_usd)} · ⏳ العمر: {_age(c.age_minutes)}")
+    lines.append(f"📈 التغير: 5د {_chg(m.price_change_m5)} · 1س {_chg(m.price_change_h1)} · 24س {_chg(m.price_change_h24)}")
+    if m.volume_h1 is not None or m.volume_h24 is not None:
+        lines.append(f"🔁 حجم التداول: 1س {_money(m.volume_h1)} · 24س {_money(m.volume_h24)}")
+    if m.buys_h1 is not None and m.sells_h1 is not None:
+        lines.append(f"🛒 شرا / بيع (1س): {m.buys_h1} / {m.sells_h1}" + (f" · 5د: {m.buys_m5} / {m.sells_m5}" if m.buys_m5 is not None else ""))
+    holders = [f"👥 Holders: {a.sec_holders:,}" if a.sec_holders is not None else "👥 Holders: ?"]
+    top10 = f.get("top10_holder_pct_ex_pools", a.security.top10_holder_pct)
+    if top10 is not None:
+        holders.append(f"Top 10: {top10:.1f}%")
+    if f.get("creator_hold_pct") is not None:
+        holders.append(f"المطوّر: {f['creator_hold_pct']:.1f}%")
+    lines.append(" · ".join(holders))
+    safety = [f"Mint: {_flag(f, 'mint_authority')}", f"Freeze: {_flag(f, 'freeze_authority')}"]
+    if f.get("lp_locked_or_burnt_pct") is not None and a.kind != "CURVE":
+        safety.append(f"LP محروق/مقفول: {f['lp_locked_or_burnt_pct']:.0f}%")
+    lines.append("🔐 " + " · ".join(safety))
+    if (f.get("transfer_fee_pct") or 0) > 0:
+        lines.append(f"💸 ضريبة: {f['transfer_fee_pct']}%")
+    if f.get("rugcheck_rugged"):
+        lines.append("☠️ RugCheck بيقول إنها اتسرقت")
+    if m.socials:
+        lines.append("🌐 " + " · ".join(f'<a href="{e(u, quote=True)}">{_social_label(u)}</a>' for u in m.socials))
+    else:
+        lines.append("🌐 مفيش سوشيال ميديا")
+    links = [f'<a href="https://dexscreener.com/solana/{a.mint}">DexScreener</a>', f'<a href="https://solscan.io/token/{a.mint}">Solscan</a>',
+             f'<a href="https://birdeye.so/token/{a.mint}?chain=solana">Birdeye</a>']
+    if a.kind == "CURVE" or (m.dex_id or "").lower() in ("pumpfun", "pumpswap"):
+        links.append(f'<a href="https://pump.fun/coin/{a.mint}">Pump.fun</a>')
+    lines.append("🔗 " + " · ".join(links))
     if a.score is not None:
-        lines.append(f"سكور التحليل: {a.score:.0f}/100")
+        lines.append(f"🧮 سكور التحليل: {a.score:.0f}/100")
     if a.summary:
         lines.append(e(a.summary[:300]))
     if a.hard:
@@ -175,16 +231,14 @@ def describe(a: Analysis, size_usd: float) -> str:
 
 def manual_limit_issue(sup: Supervisor, a: Analysis, size_usd: float, pf: Any) -> str | None:
     """The risk limits a manual buy must respect. A manual buy waives the profile's entry rules (the user's own pick),
-    never the position, exposure, daily-trade or breaker limits. Returns the reason to refuse, or None."""
+    and the size the user typed (only the cash check in manual_buy limits it), never the position, daily-trade or breaker
+    limits. Returns the reason to refuse, or None."""
     cfg = sup.cfg
     sp = strategy_params(cfg, Strategy.SNIPE, a.profile)
     prof = a.profile.value
     breaker = sup.svc.risk.check_circuit_breakers(pf, cfg)
     if breaker:
         return f"التداول متوقف بسبب حد المخاطرة: {breaker}"
-    cap = max_size_usd(sup, a.profile)
-    if size_usd > cap:
-        return f"أقصى مبلغ للصفقة الواحدة ${cap:,.2f} (من الإعدادات)."
     if a.mint in pf.held_mints:
         return "عندك صفقة مفتوحة على العملة دي بالفعل."
     if pf.open_positions >= int(sp["max_open_positions"]):
@@ -194,13 +248,6 @@ def manual_limit_issue(sup: Supervisor, a: Analysis, size_usd: float, pf: Any) -
         return f"وصلت لأقصى عدد صفقات مفتوحة لـ {prof} ({prof_cap})."
     if pf.trades_today >= cfg.max_daily_trades:
         return f"وصلت لحد الصفقات اليومي ({cfg.max_daily_trades})."
-    room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd
-    room = min(room, sol_exposure_room_usd(pf, cfg))
-    prof_exp = cfg.snipe_profile_max_exposure_pct.get(prof)
-    if prof_exp is not None:
-        room = min(room, pf.equity_usd * prof_exp / 100 - pf.profile_exposure_usd.get(prof, 0.0))
-    if size_usd > room:
-        return f"المبلغ يتخطى حد التعرّض للمحفظة (المتاح ${max(0.0, room):,.2f})."
     return None
 
 

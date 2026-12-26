@@ -376,7 +376,7 @@ async def test_manual_buy_is_blocked_when_the_coin_cannot_be_exited(supervisor, 
 
 
 @pytest.mark.asyncio
-async def test_manual_buy_respects_position_size_and_held_limits(supervisor, market, db):
+async def test_manual_buy_takes_the_typed_amount_within_cash_and_held_limits(supervisor, market, db):
     from app.engine.manual import analyze_mint, manual_buy
 
     await snipe(supervisor, snipe_max_position_usd=10, snipe_max_exposure_pct=100)
@@ -384,10 +384,10 @@ async def test_manual_buy_respects_position_size_and_held_limits(supervisor, mar
     la.sol_bought = 12.0
     market.sync_launch(la)
     a = await analyze_mint(supervisor, la.mint)
-    with pytest.raises(ValueError, match="أقصى مبلغ"):  # a mistyped /buy <mint> 2000 must not open a $2000 position
-        await manual_buy(supervisor, a, 2000.0)
+    with pytest.raises(ValueError, match="الكاش المتاح"):  # more than the cash: refused
+        await manual_buy(supervisor, a, 1_000_000.0)
     assert await positions(db) == []
-    assert (await manual_buy(supervisor, a, 10.0))["ok"]
+    assert (await manual_buy(supervisor, a, 25.0))["ok"]  # the user's amount, above the $10 auto-trade cap
     a = await analyze_mint(supervisor, la.mint)
     with pytest.raises(ValueError, match="بالفعل"):  # no duplicate position on a coin already held
         await manual_buy(supervisor, a, 10.0)

@@ -17,6 +17,8 @@ from tests.test_telegram import OWNER, cb, msg, tg  # noqa: F401
 
 # Young, vertical, no chart: every advanced profile waits or refuses this one. It is a real coin with two-way trading.
 HOT = dict(age_minutes=2, chg_m5=60, closes=None, dex_id="pumpswap", mcap=50_000)
+# The same coin on its way down: what انتش واجري hunts (bought at -5% in 5 minutes or lower).
+DIP = {**HOT, "chg_m5": -8}
 
 
 async def _style(supervisor, style: str, **extra) -> None:
@@ -37,7 +39,7 @@ async def _close_last(db, pnl: float, minutes_ago: float) -> None:
 
 @pytest.mark.asyncio
 async def test_snatch_buys_a_coin_the_advanced_rules_skip(supervisor, market, db):
-    market.add(FakeToken(GOOD, "HOT", **HOT))
+    market.add(FakeToken(GOOD, "DIP", **DIP))
     await supervisor.svc.config.update_trading({"strategy": "SNIPE"}, "test")
     assert (await supervisor.scan_cycle())["entries"] == 0  # advanced Snipe: too young / too vertical / no chart
 
@@ -47,7 +49,7 @@ async def test_snatch_buys_a_coin_the_advanced_rules_skip(supervisor, market, db
     assert (await supervisor.scan_cycle())["entries"] == 1
     pos = (await _positions(db))[0]
     assert pos.cost_usd == pytest.approx(20.0)
-    assert pos.take_profit_price_usd == pytest.approx(pos.entry_price_usd * 1.25)
+    assert pos.take_profit_price_usd == pytest.approx(pos.entry_price_usd * 1.30)
     assert not pos.stop_loss_price_usd  # snatch: stop-loss off by default
     assert pos.exit_params["max_hold_minutes"] == 60 and pos.exit_params["stall_exit_minutes"] == 0
 
@@ -85,13 +87,13 @@ async def test_simple_refuses_scams_and_coins_outside_the_limits(supervisor, mar
 @pytest.mark.asyncio
 async def test_max_market_cap(supervisor, market):
     await _style(supervisor, "SNATCH", snatch_max_market_cap_usd=40_000)
-    market.add(FakeToken(GOOD, "HOT", **HOT))  # $50k
+    market.add(FakeToken(GOOD, "DIP", **DIP))  # $50k
     assert (await supervisor.scan_cycle())["entries"] == 0
 
 
 @pytest.mark.asyncio
 async def test_again_after_a_win_never_after_a_loss(supervisor, market, db):
-    market.add(FakeToken(GOOD, "HOT", **HOT))
+    market.add(FakeToken(GOOD, "DIP", **DIP))
     await _style(supervisor, "SNATCH")
     assert (await supervisor.scan_cycle())["entries"] == 1
     await _close_last(db, -5.0, minutes_ago=120)
@@ -115,7 +117,7 @@ def test_only_the_daily_loss_in_dollars_stops_a_simple_style():
 def test_simple_style_needs_snipe_and_ignores_take_profit_levels():
     cfg = TradingConfig(strategy="SNIPE", simple_style="SNATCH", tp_levels="50:25")
     rules = exit_rules(cfg)
-    assert rules["tp_levels"] == [] and rules["target"] == 25 and rules["stop_loss_enabled"] is False
+    assert rules["tp_levels"] == [] and rules["target"] == 30 and rules["stop_loss_enabled"] is False
     standard = TradingConfig(strategy="STANDARD", simple_style="SNATCH")
     assert strategy_params(standard)["take_profit_pct"] == standard.take_profit_pct  # Standard picked: the detailed settings decide
 
@@ -148,8 +150,11 @@ async def test_simple_screen_settings(tg):  # noqa: F811
     bot, _ = tg
     text, kb = bot.simple_screen("captain")
     datas = [d for row in kb for _, d in row]
-    assert datas[:5] == ["ss:captain_min_holders", "ss:captain_min_market_cap_usd", "ss:captain_max_market_cap_usd",
-                         "ss:captain_buy_usd", "sp:captain_stop_loss_enabled:off"]
+    assert datas[:9] == ["ss:captain_min_holders", "ss:captain_min_buys_h1", "ss:captain_min_buy_ratio", "ss:captain_min_market_cap_usd",
+                         "ss:captain_max_market_cap_usd", "sp:captain_require_socials:on", "ss:captain_buy_usd", "ss:captain_take_profit_pct",
+                         "sp:captain_stop_loss_enabled:off"]
+    _, back = bot.setting_screen("captain_take_profit_pct")
+    assert ("⬅️ رجوع", "st:captain") in back[-1]
     assert "st:captain:on" in datas
     await bot.handle_update(cb("sp:captain_stop_loss_enabled:off"))
     assert bot.sup.saved_cfg.captain_stop_loss_enabled  # switching a protection off asks first
@@ -159,8 +164,100 @@ async def test_simple_screen_settings(tg):  # noqa: F811
     assert ("⬅️ رجوع", "st:captain") in back[-1]
 
     _, kb = bot.simple_screen("snatch")
-    assert "ss:snatch_take_profit_pct" in [d for row in kb for _, d in row]
+    assert {"ss:snatch_take_profit_pct", "ss:snatch_buy_dip_pct", "ss:snatch_min_holders"} <= {d for row in kb for _, d in row}
     for name in ("captain", "snatch"):
         text, kb = bot.simple_screen(name)
         left = [t for t in (text, *(b for row in kb for b, _ in row)) if re.search("[\u0600-\u06ff]", to_english(t))]
         assert not left
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bad", "why"), [
+    (dict(chg_m5=2), "not going down"),     # rising: انتش واجري waits for the dip
+    (dict(holders=40), "holders"),          # fewer than 50 holders
+    (dict(sells_h1=0, sells_m5=0), "no two-way trading"),
+])
+async def test_snatch_hunts_dips_of_real_coins(supervisor, market, db, bad, why):
+    await _style(supervisor, "SNATCH")
+    market.add(FakeToken(BAD, "BAD", **{**DIP, **bad}))
+    assert (await supervisor.scan_cycle())["entries"] == 0
+    async with db.session() as s:
+        logs = list((await s.execute(select(SystemLog.message).where(SystemLog.event == "snipe_reject"))).scalars())
+    assert why in logs[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bad", "extra", "why"), [
+    (dict(buys_h1=60, sells_h1=40), {}, "buys in 1h"),                          # not enough buyers
+    (dict(buys_h1=500, sells_h1=480), {}, "not more buying than selling"),       # 1.04x < 1.2x
+    ({}, {"captain_require_socials": True}, "no website or social media"),
+])
+async def test_captain_wants_buyers_more_buying_and_maybe_socials(supervisor, market, db, bad, extra, why):
+    await _style(supervisor, "CAPTAIN", **extra)
+    market.add(FakeToken(BAD, "BAD", **{**HOT, **bad}))
+    assert (await supervisor.scan_cycle())["entries"] == 0
+    async with db.session() as s:
+        logs = list((await s.execute(select(SystemLog.message).where(SystemLog.event == "snipe_reject"))).scalars())
+    assert why in logs[0]
+
+
+@pytest.mark.asyncio
+async def test_captain_with_socials_required_buys_a_coin_that_has_them(supervisor, market):
+    await _style(supervisor, "CAPTAIN", captain_require_socials=True)
+    market.add(FakeToken(GOOD, "SOC", **HOT, socials=["https://good.xyz", "https://x.com/good", "https://t.me/good"]))
+    assert (await supervisor.scan_cycle())["entries"] == 1
+
+
+# ---------------------------------------------------------------- Telegram: coin card, buy flow, my trades, close all
+@pytest.mark.asyncio
+async def test_coin_card_and_buy_by_typed_amount(tg, market):  # noqa: F811
+    bot, fake = tg
+    market.add(FakeToken(GOOD, "CARD", socials=["https://card.xyz", "https://x.com/card"]))
+    await bot.handle_update(cb("buystart"))
+    assert "ابعت عقد العملة" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, GOOD))
+    card = fake.sent[-2]["text"]
+    for part in ("📊 الماركت كاب: $2M", "💧 السيولة: $200K", "🛒 شرا / بيع (1س): 900 / 500", "👥 Holders: 3,000", "Mint: ✅ مقفول",
+                 "Freeze: ✅ مقفول", ">Website<", ">X<", "dexscreener.com/solana/", "solscan.io/token/"):
+        assert part in card, part
+    assert "بكام دولار" in fake.sent[-1]["text"]
+    await bot.handle_update(msg(OWNER, "abc"))
+    assert "رقم" in fake.sent[-1]["text"]  # still waiting for a number
+    await bot.handle_update(msg(OWNER, "15"))  # above the $10 auto-trade cap: the typed amount is used as is
+    assert "اتفتحت صفقة" in fake.sent[-1]["text"]
+    async with bot.sup.svc.db.session() as s:
+        pos = (await s.execute(select(Position))).scalars().one()
+    assert pos.cost_usd == pytest.approx(15.0)
+    await bot.handle_update(msg(OWNER, "20"))  # the flow is over: a number alone buys nothing
+    async with bot.sup.svc.db.session() as s:
+        assert len(list((await s.execute(select(Position))).scalars())) == 1
+
+
+@pytest.mark.asyncio
+async def test_my_trades_close_one_and_close_all(tg, market):  # noqa: F811
+    bot, fake = tg
+    await bot.sup.svc.config.update_trading({"max_open_positions": 5, "snipe_max_open_positions": 5, "snipe_profile_max_open": {"DEX_SCALPING": 5}}, "test")
+    for mint, sym in ((GOOD, "ONE"), (BAD, "TWO")):
+        market.add(FakeToken(mint, sym))
+        await bot.handle_update(msg(OWNER, f"/buy {mint} 10"))
+    await bot.handle_update(cb("positions"))
+    m = fake.sent[-1]
+    datas = [b["callback_data"] for row in m["reply_markup"]["inline_keyboard"] for b in row]
+    assert "دخلت بـ $10.00" in m["text"] and "الإجمالي" in m["text"]
+    ids = [d for d in datas if d.startswith("close:")]
+    assert len(ids) == 2 and "closeall" in datas
+    await bot.handle_update(cb(ids[0]))
+    assert "اتقفلت" in fake.sent[-1]["text"]
+
+    await bot.handle_update(cb("closeall"))
+    assert "متأكد" in fake.sent[-1]["text"]  # asks first
+    async with bot.sup.svc.db.session() as s:
+        assert len(list((await s.execute(select(Position).where(Position.status == "OPEN"))).scalars())) == 1
+    await bot.handle_update(cb("closeall:yes"))
+    async with bot.sup.svc.db.session() as s:
+        assert list((await s.execute(select(Position).where(Position.status == "OPEN"))).scalars()) == []
+    assert not bot.sup.svc.risk.halted  # closing trades is not the emergency stop
+
+    await bot.handle_update(msg(OWNER, "/menu"))
+    datas = [b["callback_data"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
+    assert {"buystart", "positions", "closeall"} <= set(datas)

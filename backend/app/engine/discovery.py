@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.db.models import DiscoveredToken
 from app.db.session import Database
@@ -82,16 +83,29 @@ class DiscoveryQueue:
         """Insert unseen mints, merge new information into known ones. Returns how many were new."""
         if not events:
             return 0
+        for attempt in range(3):
+            try:
+                new, dups = await self._upsert_once(events)
+                break
+            except IntegrityError:  # another loop inserted one of these mints meanwhile: read again and merge
+                if attempt == 2:
+                    raise
+        src = self.stats["by_source"]
+        for ev in events:
+            src[ev.source] = src.get(ev.source, 0) + 1
+        self.stats["new"] += new
+        self.stats["duplicates"] += dups
+        return new
+
+    async def _upsert_once(self, events: list[DiscoveryEvent]) -> tuple[int, int]:
         merged: dict[str, DiscoveryEvent] = {}
         for ev in events:  # the same mint twice in one batch: keep the first, merge the rest below
             merged.setdefault(ev.mint, ev)
-        new = 0
+        new = dups = 0
         async with self.db.session() as s:
             rows = {r.mint: r for r in (await s.execute(select(DiscoveredToken).where(DiscoveredToken.mint.in_(list(merged))))).scalars()}
             for ev in events:
                 row = rows.get(ev.mint)
-                src = self.stats["by_source"]
-                src[ev.source] = src.get(ev.source, 0) + 1
                 if row is None:
                     row = DiscoveredToken(mint=ev.mint, source=ev.source, sources=[ev.source], symbol=ev.symbol, name=ev.name,
                                           pool_address=ev.pool_address, dex_id=ev.dex_id, discovered_at=ev.seen_at, last_seen_at=ev.seen_at,
@@ -102,7 +116,7 @@ class DiscoveryQueue:
                     rows[ev.mint] = row
                     new += 1
                     continue
-                self.stats["duplicates"] += 1
+                dups += 1
                 if ev.source not in (row.sources or []):
                     row.sources = [*(row.sources or []), ev.source]
                 row.last_seen_at = max(_aware(row.last_seen_at) or ev.seen_at, ev.seen_at)
@@ -118,8 +132,7 @@ class DiscoveryQueue:
                         row.status, row.note = "PENDING", "graduated from the bonding curve"
                 elif ev.bonding_status and not row.bonding_status:
                     row.bonding_status = ev.bonding_status
-        self.stats["new"] += new
-        return new
+        return new, dups
 
     async def rows(self, mints: list[str]) -> dict[str, DiscoveredToken]:
         if not mints:

@@ -54,7 +54,14 @@ def parse_pair(pair: dict[str, Any], fetched_at: datetime | None = None) -> Mark
         pair_address=pair.get("pairAddress"),
         dex_id=pair.get("dexId"),
         quote_symbol=(pair.get("quoteToken") or {}).get("symbol"),
+        socials=_links(pair.get("info") or {}),
     )
+
+
+def _links(info: dict[str, Any]) -> list[str]:
+    """Website and social links of a pair, http(s) only, without duplicates."""
+    urls = [x.get("url") for x in (*(info.get("websites") or []), *(info.get("socials") or [])) if isinstance(x, dict)]
+    return list(dict.fromkeys(u for u in urls if isinstance(u, str) and u.startswith(("https://", "http://"))))[:6]
 
 
 class DexScreenerClient:

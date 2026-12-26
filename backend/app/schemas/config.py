@@ -256,11 +256,15 @@ class TradingConfig(BaseModel):
     captain_trailing_distance_pct: float = Field(25.0, gt=0, le=90)
     captain_max_hold_minutes: float = Field(720.0, gt=0)
     captain_max_open_positions: int = Field(5, ge=1, le=50)
-    snatch_min_holders: int = Field(250, ge=0)
-    snatch_min_market_cap_usd: float = Field(10_000, ge=0)
+    captain_min_buys_h1: int = Field(100, ge=0)  # enough buyers: buys in the last hour (0 = off)
+    captain_min_buy_ratio: float = Field(1.2, ge=0, le=20)  # more buying than selling: 1h buys / sells (0 = off)
+    captain_require_socials: bool = False  # only coins with a website or social media
+    snatch_min_holders: int = Field(50, ge=0)
+    snatch_min_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
     snatch_max_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
     snatch_buy_usd: float = Field(20.0, gt=0)
-    snatch_take_profit_pct: float = Field(25.0, gt=0, le=1000)
+    snatch_buy_dip_pct: float = Field(5.0, ge=0, le=50)  # buy while it is still going down: 5-minute change at most -x% (0 = off)
+    snatch_take_profit_pct: float = Field(30.0, gt=0, le=1000)
     snatch_stop_loss_enabled: bool = False
     snatch_stop_loss_pct: float = Field(15.0, gt=0, le=90)
     snatch_max_hold_minutes: float = Field(60.0, gt=0)
@@ -598,10 +602,13 @@ def simple_rules(cfg: TradingConfig, style: SimpleStyle | None = None) -> dict[s
     out: dict[str, Any] = {k: getattr(cfg, f"{p}_{k}") for k in (
         "min_holders", "min_market_cap_usd", "max_market_cap_usd", "buy_usd", "stop_loss_enabled", "stop_loss_pct",
         "take_profit_pct", "max_hold_minutes", "max_open_positions")}
-    if st == SimpleStyle.CAPTAIN:
-        out |= {"trailing_activation_pct": cfg.captain_trailing_activation_pct, "trailing_distance_pct": cfg.captain_trailing_distance_pct}
-    else:  # a fixed target: the trail starts at the target itself, so it only protects a spike above it
-        out |= {"trailing_activation_pct": tp, "trailing_distance_pct": 5.0}
+    if st == SimpleStyle.CAPTAIN:  # a coin where everything looks good: buyers, more buying than selling, socials
+        out |= {"trailing_activation_pct": cfg.captain_trailing_activation_pct, "trailing_distance_pct": cfg.captain_trailing_distance_pct,
+                "min_buys_h1": cfg.captain_min_buys_h1, "min_buy_ratio": cfg.captain_min_buy_ratio,
+                "require_socials": cfg.captain_require_socials, "dip_pct": 0.0}
+    else:  # hunting: bought on the way down, sold at a fixed target (the trail starts there, so it only protects a spike above it)
+        out |= {"trailing_activation_pct": tp, "trailing_distance_pct": 5.0,
+                "min_buys_h1": 0, "min_buy_ratio": 0.0, "require_socials": False, "dip_pct": cfg.snatch_buy_dip_pct}
     return out
 
 

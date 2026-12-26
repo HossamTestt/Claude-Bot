@@ -106,6 +106,16 @@ def simple_filters(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> 
         out.append(f"market cap ${mcap:,.0f} < ${r['min_market_cap_usd']:,.0f}")
     elif r["max_market_cap_usd"] and mcap > r["max_market_cap_usd"]:
         out.append(f"market cap ${mcap:,.0f} > ${r['max_market_cap_usd']:,.0f}")
+    if r["min_buys_h1"] and (m.buys_h1 or 0) < r["min_buys_h1"]:
+        out.append(f"only {m.buys_h1 or 0} buys in 1h (< {r['min_buys_h1']})")
+    if r["min_buy_ratio"] and buys and sells and buys / sells < r["min_buy_ratio"]:
+        out.append(f"buys/sells {buys}/{sells} = {buys / sells:.2f}x (< {r['min_buy_ratio']:g}x): not more buying than selling")
+    if r["require_socials"] and not m.socials:
+        out.append("no website or social media")
+    if r["dip_pct"]:
+        chg = m.price_change_m5
+        if chg is None or chg > -r["dip_pct"]:
+            out.append(f"5m price {'unknown' if chg is None else f'{chg:+.1f}%'}: not going down (buys at -{r['dip_pct']:g}% or lower)")
     if r["min_holders"]:
         if sec.holder_count is None:
             out.append("holder count unavailable")

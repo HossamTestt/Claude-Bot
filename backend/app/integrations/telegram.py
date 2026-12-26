@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import html
 import logging
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -267,12 +268,14 @@ class TelegramBot(SettingsMenu):
         style = simple_style(self.sup.saved_cfg) if self.sup.saved_cfg.settings_mode == SettingsMode.ADVANCED else None
         return [
             [("🧢 الكابتن معتمد ✅" if style == SimpleStyle.CAPTAIN else "🧢 الكابتن معتمد", "st:captain")],
-            [("🎯 انتش واجري ✅" if style == SimpleStyle.SNATCH else "🎯 انتش واجري", "st:snatch")],
+            [("🎯 Snipe / انتش واجري ✅" if style == SimpleStyle.SNATCH else "🎯 Snipe / انتش واجري", "st:snatch")],
             [("🧰 إعدادات متقدمة ✅" if style is None else "🧰 إعدادات متقدمة", "adv")],
-            [("📊 الحالة", "status"), ("📈 المفتوح", "positions"), ("🧾 آخر الصفقات", "trades")],
-            [("💰 الرصيد", "balance"), ("🌐 English", "lang")],
+            [("🛒 اشتري عملة", "buystart"), ("📈 صفقاتي", "positions")],
+            [("🧹 إنهاء الصفقات المفتوحة", "closeall")],
+            [("📊 الحالة", "status"), ("🧾 آخر الصفقات", "trades"), ("💰 الرصيد", "balance")],
             *([[("📝 طلبات الموافقة", "proposals")]] if st.get("mode") == "APPROVAL" else []),
-            [("✋ وقّف الشراء", "stopbuy") if not st.get("halted") else ("✅ استئناف التداول", "resume"), ("🛑 إيقاف طوارئ", "kill")],
+            [("🌐 English", "lang"), ("✋ وقّف الشراء", "stopbuy") if not st.get("halted") else ("✅ استئناف التداول", "resume"),
+             ("🛑 إيقاف طوارئ", "kill")],
         ]
 
     def advanced_keyboard(self) -> list[list[tuple[str, str]]]:
@@ -312,6 +315,8 @@ class TelegramBot(SettingsMenu):
                 await self.guarded(chat_id, self.on_settings_callback(chat_id, message_id, cmd, args))
                 return
             self.awaiting.pop(chat_id, None)
+            if cmd not in ("mb", "buystart"):  # any other button leaves the buy flow
+                self.buy_wait.pop(chat_id, None)
             if cmd == "home":  # back to the main menu inside the same message
                 await self.guarded(chat_id, self._show(chat_id, message_id, self.menu_text(), self.menu_keyboard()))
                 return
@@ -331,6 +336,9 @@ class TelegramBot(SettingsMenu):
             return
         if not text.startswith("/"):
             mint = self.find_mint(text)
+            if not mint and self._buy_waiting(chat_id) is not None:
+                await self.guarded(chat_id, self.on_typed_amount(chat_id, text))
+                return
             if not mint and chat_id in self.awaiting:
                 async def typed() -> None:
                     if not await self.on_typed_value(chat_id, text):
@@ -341,6 +349,7 @@ class TelegramBot(SettingsMenu):
             await self.dispatch(chat_id, "check" if mint else "menu", [mint] if mint else [])
             return
         self.awaiting.pop(chat_id, None)
+        self.buy_wait.pop(chat_id, None)
         parts = text.split()
         cmd = parts[0][1:].split("@")[0].lower()
         await self.dispatch(chat_id, cmd, parts[1:])
@@ -353,7 +362,8 @@ class TelegramBot(SettingsMenu):
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume, "stopbuy": self.cmd_stopbuy,
             "channels": self.cmd_channels, "channel": self.cmd_channel, "wallets": self.cmd_wallets, "wallet": self.cmd_wallet,
-            "presets": self.cmd_presets, "preset": self.cmd_preset, "adv": self.cmd_advanced, "pl": self.cmd_preset_button,
+            "presets": self.cmd_presets, "preset": self.cmd_preset, "adv": self.cmd_advanced, "buystart": self.cmd_buy_start,
+            "closeall": self.cmd_close_all, "pl": self.cmd_preset_button,
             "block": self.cmd_block, "unblock": self.cmd_unblock, "blocked": self.cmd_blocked,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
             "newpool": self.cmd_newpool, "proposals": self.cmd_proposals, "prop": self.cmd_decide, "signals": self.cmd_signals,
@@ -450,15 +460,21 @@ class TelegramBot(SettingsMenu):
         if not rows:
             await self.send(chat_id, "مفيش صفقات مفتوحة دلوقتي.", self.menu_keyboard())
             return
-        lines = ["<b>الصفقات المفتوحة</b>"]
+        lines, kb, total = ["📈 <b>صفقاتي المفتوحة</b>"], [], 0.0
         for p in rows:
-            last = p.last_price_usd or p.entry_price_usd
-            pnl_pct = (last / p.entry_price_usd - 1) * 100 if p.entry_price_usd else None
-            lines.append(f"#{p.id} <b>{_e(p.token.symbol or p.token.mint[:6])}</b> [{_e(p.strategy)}] {_pct(pnl_pct)} "
-                         f"({_signed(open_pnl(p))}) · حجم {_usd(p.cost_usd)} · من {_ago(p.created_at, now)}"
-                         f"{' · trailing' if p.trailing_active else ''}{' · اتباع جزء' if p.partial_at else ''}")
-        lines.append("\nلقفل صفقة: /close رقمها")
-        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+            pnl = open_pnl(p)
+            total += pnl
+            pct = pnl / p.cost_usd * 100 if p.cost_usd else None
+            name = p.token.symbol or p.token.mint[:6]
+            lines.append(f"\n{'🟢' if pnl >= 0 else '🔴'} <b>#{p.id} {_e(name)}</b> · {'كسبانة' if pnl >= 0 else 'خسرانة'} {_signed(pnl)} ({_pct(pct)})")
+            lines.append(f"   دخلت بـ {_usd(p.cost_usd)} · قيمتها دلوقتي {_usd(p.cost_usd + pnl)} · من {_ago(p.created_at, now)}"
+                         f"{' · trailing' if p.trailing_active else ''}{' · اتباع جزء' if p.partial_at else ''}"
+                         f"{' · بتتقفل…' if p.status == 'CLOSING' else ''}")
+            if p.status == "OPEN":
+                kb.append([(f"❌ اقفل #{p.id} {name}", f"close:{p.id}")])
+        lines.append(f"\nالإجمالي: {_signed(total)}")
+        kb += [[("🧹 اقفل كل الصفقات", "closeall")], [("🔄 تحديث", "positions"), ("🏠 القائمة", "menu")]]
+        await self.send(chat_id, "\n".join(lines), kb[:25])
 
     async def cmd_trades(self, chat_id: int, _: list[str]) -> None:
         async with self.sup.svc.db.session() as s:
@@ -607,7 +623,26 @@ class TelegramBot(SettingsMenu):
         if not args or not args[0].isdigit():
             raise ValueError("الصيغة: /close رقم_الصفقة (شوف الأرقام في /positions)")
         ok = await self.sup.close_position(int(args[0]), "MANUAL")
-        await self.send(chat_id, "✅ اتقفلت." if ok else "⚠️ مقدرتش أقفلها (مش مفتوحة أو البيع فشل، هيتعاد المحاولة).", self.menu_keyboard())
+        await self.send(chat_id, "✅ اتقفلت." if ok else "⚠️ مقدرتش أقفلها (مش مفتوحة أو البيع فشل، هيتعاد المحاولة).",
+                        [[("📈 صفقاتي", "positions"), ("🏠 القائمة", "menu")]])
+
+    async def cmd_close_all(self, chat_id: int, args: list[str]) -> None:
+        """Sell every open trade at market. Buying goes on (the emergency stop is the one that also halts trading)."""
+        async with self.sup.svc.db.session() as s:
+            ids = list((await s.execute(select(Position.id).where(Position.status == "OPEN"))).scalars())
+        if not ids:
+            await self.send(chat_id, "مفيش صفقات مفتوحة دلوقتي.", self.menu_keyboard())
+            return
+        if args[:1] != ["yes"]:
+            await self.send(chat_id, f"🧹 متأكد؟ هبيع <b>{len(ids)}</b> صفقة مفتوحة بسعر السوق دلوقتي. البوت هيكمل يشتري عادي.",
+                            [[("✅ أيوه، اقفلهم", "closeall:yes"), ("❌ لأ", "menu")]])
+            return
+        done = 0
+        for pid in ids:
+            with contextlib.suppress(Exception):  # one failed sale must not keep the others open
+                done += bool(await self.sup.close_position(pid, "MANUAL"))
+        failed = f"\n⚠️ {len(ids) - done} مقدرتش أقفلهم دلوقتي، هيتعاد المحاولة." if done < len(ids) else ""
+        await self.send(chat_id, f"✅ الصفقات اللي اتقفلت: {done}/{len(ids)}{failed}", self.menu_keyboard())
 
     async def cmd_kill(self, chat_id: int, _: list[str]) -> None:
         await self.send(chat_id, "🛑 متأكد؟ ده هيوقف أي دخول جديد ويقفل <b>كل</b> الصفقات المفتوحة بسعر السوق.",
@@ -748,8 +783,45 @@ class TelegramBot(SettingsMenu):
             self.analyses.pop(next(iter(self.analyses)))
         return a
 
+    BUY_WAIT_S = 300
+
+    def _buy_waiting(self, chat_id: int) -> str | None:
+        """'' = waiting for a contract address, a mint key = waiting for the amount, None = not in the buy flow."""
+        key, deadline = self.buy_wait.get(chat_id, (None, 0.0))
+        if key is None or time.monotonic() > deadline:
+            self.buy_wait.pop(chat_id, None)
+            return None
+        return key
+
+    async def cmd_buy_start(self, chat_id: int, _: list[str]) -> None:
+        self.awaiting.pop(chat_id, None)
+        self.buy_wait[chat_id] = ("", time.monotonic() + self.BUY_WAIT_S)
+        await self.send(chat_id, "🛒 ابعت عقد العملة (العنوان أو لينك فيه العنوان).", [[("❌ إلغاء", "menu")]])
+
+    async def _ask_amount(self, chat_id: int, a: Any) -> None:
+        self.awaiting.pop(chat_id, None)
+        self.buy_wait[chat_id] = (a.mint[:12], time.monotonic() + self.BUY_WAIT_S)
+        await self.send(chat_id, f"💵 عايز تشتري <b>{_e(a.symbol or a.mint[:6])}</b> بكام دولار؟ اكتب المبلغ (مثال: 20).",
+                        [[("❌ إلغاء", "menu")]])
+
+    async def on_typed_amount(self, chat_id: int, text: str) -> None:
+        key = self._buy_waiting(chat_id)
+        if not key:  # still waiting for the contract, and this is not one
+            raise ValueError("ده مش عقد عملة. ابعت عنوان العملة، أو دوس إلغاء.")
+        try:
+            usd = float(text.strip().replace("$", "").replace(",", ""))
+        except ValueError:
+            raise ValueError("المبلغ لازم يكون رقم بالدولار، مثال: 20") from None
+        if not 1 <= usd <= 100_000:
+            raise ValueError("المبلغ لازم يكون بين 1 و 100,000 دولار.")
+        a = self.analyses.get(key)
+        self.buy_wait.pop(chat_id, None)
+        if a is None or not a.fresh:
+            raise ValueError("التحليل قديم (أكتر من 10 دقايق). ابعت العنوان تاني.")
+        await self._do_buy(chat_id, a, usd)
+
     async def cmd_check(self, chat_id: int, args: list[str]) -> None:
-        from app.engine.manual import default_size_usd, describe, max_size_usd
+        from app.engine.manual import default_size_usd, describe
 
         if not args:
             raise ValueError("الصيغة: /check عنوان_العملة (أو ابعت العنوان في رسالة عادية)")
@@ -757,18 +829,25 @@ class TelegramBot(SettingsMenu):
         size = await default_size_usd(self.sup, a.profile)
         kb: list[list[tuple[str, str]]] = []
         if a.can_buy:
-            cap = max_size_usd(self.sup, a.profile)
-            amounts = sorted({round(size, 2), *(x for x in (10.0, 25.0, 50.0) if x <= cap)})[:4]
+            amounts = sorted({round(size, 2), 10.0, 25.0, 50.0})[:4]
             live = (self.sup.execution_broker() or self.sup.svc.paper_broker).mode == "LIVE"
             kb.append([((f"💸 اشتري ${x:g}" if live else f"🟢 اشتري ${x:g}"), f"mb:{a.mint[:12]}:{x:g}") for x in amounts])
+            kb.append([("✏️ اكتب المبلغ", f"mb:{a.mint[:12]}:ask")])
             kb.append([("🎯 راقبها واشتري لما الإشارة تيجي", f"mb:{a.mint[:12]}:watch")])
         kb.append([("❌ تجاهل", "menu")])
         mode = (self.sup.execution_broker() or self.sup.svc.paper_broker).mode
+        from_buy = self._buy_waiting(chat_id) == ""  # came from 🛒: ask the amount right away
         await self.send(chat_id, describe(a, size) + f"\nالوضع: <b>{_e(mode)}</b>" + ("  ⚠️ فلوس حقيقية" if mode == "LIVE" else "  (فلوس تجريبية)"), kb)
+        if from_buy:
+            if a.can_buy:
+                await self._ask_amount(chat_id, a)
+            else:
+                self.buy_wait.pop(chat_id, None)
 
     async def _do_buy(self, chat_id: int, a: Any, usd: float) -> None:
         from app.engine.manual import manual_buy
 
+        self.buy_wait.pop(chat_id, None)
         res = await manual_buy(self.sup, a, usd, by="TELEGRAM")
         if res["ok"]:
             await self.send(chat_id, f"✅ اتفتحت صفقة على <b>{_e(a.symbol or a.mint[:6])}</b> بـ ${usd:,.2f} ({_e(res['mode'])}).\n"
@@ -796,6 +875,9 @@ class TelegramBot(SettingsMenu):
         a = self.analyses.get(args[0])
         if a is None:
             raise ValueError("التحليل اتمسح. ابعت عنوان العملة تاني.")
+        if args[1] == "ask":
+            await self._ask_amount(chat_id, a)
+            return
         if args[1] == "watch":
             if str(self.sup.cfg.strategy) != "SNIPE":
                 raise ValueError("غيّر الاستراتيجية لـ SNIPE الأول (/snipe).")

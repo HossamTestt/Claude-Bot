@@ -32,6 +32,7 @@ class MarketData(BaseModel):
     pair_address: str | None = None
     dex_id: str | None = None
     quote_symbol: str | None = None
+    socials: list[str] = Field(default_factory=list)  # the coin's website and social media links (DexScreener "info")
 
 
 class Candidate(BaseModel):
