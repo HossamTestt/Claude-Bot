@@ -75,7 +75,8 @@ def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig
 
 def simple_filters(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
     """A simple style (الكابتن معتمد / انتش واجري) buys any coin that passes these, from any source:
-    not a scam (mint / freeze authority, sell tax, restrictive Token-2022, rug flag, honeypot flow), real buyers AND sellers,
+    not a scam (mint / freeze authority, sell tax, restrictive Token-2022, rug flag, RugCheck danger, honeypot flow, thin
+    liquidity, a pool minutes old, insider wallet groups), real buyers AND sellers,
     and inside the style's holder and market-cap limits. The safety gate still runs before the buy (simulated sell included)."""
     r = simple_rules(cfg)
     f = sec.verified_facts or {}
@@ -93,6 +94,19 @@ def simple_filters(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> 
         out.append(f"restrictive Token-2022 extensions: {', '.join(f['restrictive_extensions'])}")
     if f.get("rugcheck_rugged"):
         out.append("RugCheck flags token as rugged")
+    if r["reject_danger_risks"]:
+        out += [f"RugCheck {x}" for x in sec.risk_indicators if x.startswith("[danger]")][:2]
+    if r["min_liquidity_usd"] and (m.liquidity_usd or 0) < r["min_liquidity_usd"]:
+        out.append(f"liquidity ${m.liquidity_usd or 0:,.0f} < ${r['min_liquidity_usd']:,.0f} (easy to pull)")
+    if r["min_pair_age_minutes"]:
+        age = cand.age_minutes
+        if age is None:
+            out.append("pool age unknown")
+        elif age < r["min_pair_age_minutes"]:
+            out.append(f"pool only {age:.0f} min old (< {r['min_pair_age_minutes']:g}): most rugs happen in the first minutes")
+    insiders = f.get("insider_network_holding_pct_upper_bound")
+    if insiders is not None and insiders > r["max_insider_pct"]:
+        out.append(f"insider wallet groups hold up to {insiders:.0f}% (> {r['max_insider_pct']:g}%)")
     buys = m.buys_h1 if m.buys_h1 is not None else m.buys_m5
     sells = m.sells_h1 if m.sells_h1 is not None else m.sells_m5
     if not buys or not sells:

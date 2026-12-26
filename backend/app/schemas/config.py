@@ -245,6 +245,12 @@ class TradingConfig(BaseModel):
     # --- the simple ways to trade (see SimpleStyle and simple_rules) ---
     simple_style: SimpleStyle = SimpleStyle.OFF
     simple_daily_loss_usd: float = Field(100.0, ge=0)  # today's loss (closed + open) that stops buying; 0 = off
+    # Rug guards shared by both simple styles (the coins rugged in Dec 2026 had a creator with past rugs, a pool minutes old,
+    # thin liquidity, or insider wallet groups holding a big part of the supply)
+    simple_min_liquidity_usd: float = Field(10_000.0, ge=0)  # 0 = off
+    simple_min_pair_age_minutes: float = Field(15.0, ge=0)  # 0 = off
+    simple_max_insider_pct: float = Field(30.0, ge=0, le=100)  # insider wallet groups' share of the supply; 100 = off
+    simple_reject_danger_risks: bool = True  # RugCheck "danger" findings (e.g. a creator who rugged before)
     captain_min_holders: int = Field(250, ge=0)
     captain_min_market_cap_usd: float = Field(10_000, ge=0)
     captain_max_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
@@ -602,6 +608,8 @@ def simple_rules(cfg: TradingConfig, style: SimpleStyle | None = None) -> dict[s
     out: dict[str, Any] = {k: getattr(cfg, f"{p}_{k}") for k in (
         "min_holders", "min_market_cap_usd", "max_market_cap_usd", "buy_usd", "stop_loss_enabled", "stop_loss_pct",
         "take_profit_pct", "max_hold_minutes", "max_open_positions")}
+    out |= {"min_liquidity_usd": cfg.simple_min_liquidity_usd, "min_pair_age_minutes": cfg.simple_min_pair_age_minutes,
+            "max_insider_pct": cfg.simple_max_insider_pct, "reject_danger_risks": cfg.simple_reject_danger_risks}
     if st == SimpleStyle.CAPTAIN:  # a coin where everything looks good: buyers, more buying than selling, socials
         out |= {"trailing_activation_pct": cfg.captain_trailing_activation_pct, "trailing_distance_pct": cfg.captain_trailing_distance_pct,
                 "min_buys_h1": cfg.captain_min_buys_h1, "min_buy_ratio": cfg.captain_min_buy_ratio,

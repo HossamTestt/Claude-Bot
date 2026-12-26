@@ -37,6 +37,10 @@ explained in [README.md](README.md#settings), the details are in [CONFIGURATION.
 | Min buys / sells (0 = off) | الشرا أكتر من البيع بـ (0 = مقفول) | 1.2 x | from 0, up to 20 | `captain_min_buy_ratio` |
 | Only coins with a website or social media | لازم يكون ليها سوشيال ميديا | off | on, off | `captain_require_socials` |
 | Simple ways: stop buying at daily loss (0 = off) | الطرق البسيطة: وقّف الشراء عند خسارة يومية (0 = مقفول) | 100 $ | from 0 | `simple_daily_loss_usd` |
+| Simple ways: min liquidity (0 = off) | الطرق البسيطة: أقل سيولة (0 = مقفول) | 10000 $ | from 0 | `simple_min_liquidity_usd` |
+| Simple ways: min pool age (0 = off) | الطرق البسيطة: أقل عمر للعملة (0 = مقفول) | 15 min | from 0 | `simple_min_pair_age_minutes` |
+| Simple ways: max insider groups share (100 = off) | الطرق البسيطة: أقصى نسبة لمجموعات المطّلعين (100 = مقفول) | 30 % | from 0, up to 100 | `simple_max_insider_pct` |
+| Simple ways: skip RugCheck danger (e.g. creator rugged before) | الطرق البسيطة: ارفض تحذيرات RugCheck الخطيرة (زي صاحب عملة نصب قبل كده) | on | on, off | `simple_reject_danger_risks` |
 
 ## Snatch & run
 

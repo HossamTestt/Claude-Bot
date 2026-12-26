@@ -63,6 +63,10 @@ SECTIONS: tuple[Section, ...] = (
         S("captain_min_buy_ratio", "Min buys / sells (0 = off)", "الشرا أكتر من البيع بـ (0 = مقفول)", 0.1, "x", 0, 10, "down"),
         S("captain_require_socials", "Only coins with a website or social media", "لازم يكون ليها سوشيال ميديا"),
         S("simple_daily_loss_usd", "Simple ways: stop buying at daily loss (0 = off)", "الطرق البسيطة: وقّف الشراء عند خسارة يومية (0 = مقفول)", 10, "$", 0, 100_000, "up0"),
+        S("simple_min_liquidity_usd", "Simple ways: min liquidity (0 = off)", "الطرق البسيطة: أقل سيولة (0 = مقفول)", 1000, "$", 0, 10_000_000, "up0"),
+        S("simple_min_pair_age_minutes", "Simple ways: min pool age (0 = off)", "الطرق البسيطة: أقل عمر للعملة (0 = مقفول)", 5, "min", 0, 100_000, "up0"),
+        S("simple_max_insider_pct", "Simple ways: max insider groups share (100 = off)", "الطرق البسيطة: أقصى نسبة لمجموعات المطّلعين (100 = مقفول)", 5, "%", 0, 100, "down"),
+        S("simple_reject_danger_risks", "Simple ways: skip RugCheck danger (e.g. creator rugged before)", "الطرق البسيطة: ارفض تحذيرات RugCheck الخطيرة (زي صاحب عملة نصب قبل كده)"),
     )),
     Section("snatch", "🎯", "Snatch & run", "انتش واجري", (
         S("snatch_min_holders", "Min holders", "أقل عدد holders", 25, "", 0, 5000),

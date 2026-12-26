@@ -15,8 +15,8 @@ from app.schemas.config import TradingConfig, exit_rules, strategy_params
 from tests.conftest import BAD, GOOD, FakeToken
 from tests.test_telegram import OWNER, cb, msg, tg  # noqa: F401
 
-# Young, vertical, no chart: every advanced profile waits or refuses this one. It is a real coin with two-way trading.
-HOT = dict(age_minutes=2, chg_m5=60, closes=None, dex_id="pumpswap", mcap=50_000)
+# Twenty minutes old, vertical, no chart: every advanced profile waits or refuses this one. It is a real coin with two-way trading.
+HOT = dict(age_minutes=20, chg_m5=60, closes=None, dex_id="pumpswap", mcap=50_000)
 # The same coin on its way down: what انتش واجري hunts (bought at -5% in 5 minutes or lower).
 DIP = {**HOT, "chg_m5": -8}
 
@@ -73,6 +73,12 @@ async def test_captain_size_and_exits(supervisor, market, db):
     (dict(sells_h1=0, sells_m5=0), "no two-way trading"),
     (dict(holders=100), "holders"),
     (dict(mcap=5_000), "market cap"),
+    # the rug guards (the Dec 2026 rugs: a creator with past rugs, a pool minutes old, thin liquidity, insiders)
+    (dict(risks=[{"name": "Creator history of rugged tokens", "level": "danger", "description": "Creator has a history of rugging tokens."}]),
+     "Creator history of rugged tokens"),
+    (dict(liquidity=6_000), "liquidity $6,000 < $10,000"),
+    (dict(age_minutes=4), "pool only 4 min old"),
+    (dict(insider_pct=54), "insider wallet groups hold up to 54%"),
 ])
 async def test_simple_refuses_scams_and_coins_outside_the_limits(supervisor, market, db, bad, why):
     await _style(supervisor, "CAPTAIN")

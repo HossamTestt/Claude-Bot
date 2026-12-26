@@ -60,6 +60,7 @@ class FakeToken:
     top_holders: list[float] = field(default_factory=lambda: [3, 2, 2, 2, 1.5, 1.5, 1, 1, 0.5, 0.5])
     holders: int = 3000
     risks: list[dict[str, Any]] = field(default_factory=list)
+    insider_pct: float = 0  # share of the supply held by RugCheck insider wallet networks
     lp_locked: float = 100
     rugged: bool = False
     closes: list[float] | None = None  # 1-minute closes served as GeckoTerminal OHLCV (None → no chart)
@@ -249,7 +250,8 @@ class FakeMarket:
             "topHolders": holders, "knownAccounts": {pair: {"name": "AMM", "type": "AMM"}}, "risks": t.risks, "rugged": t.rugged,
             "totalHolders": t.holders, "score_normalised": 1, "transferFee": {"pct": 0},
             "creator": t.creator, "creatorBalance": int(supply * t.creator_pct / 100),
-            "markets": [{"pubkey": pair, "lp": {"lpLockedPct": t.lp_locked}}], "insiderNetworks": [],
+            "markets": [{"pubkey": pair, "lp": {"lpLockedPct": t.lp_locked}}],
+            "insiderNetworks": [{"currentHolding": supply * t.insider_pct / 100}] if t.insider_pct else [],
         })
 
     def _jup(self, req: httpx.Request) -> httpx.Response:
