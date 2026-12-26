@@ -14,7 +14,40 @@ explained in [README.md](README.md#settings), the details are in [CONFIGURATION.
 | Buy amount | مبلغ الشراء | 0.05 SOL | above 0, up to 10 | `basic_buy_sol` |
 | Take-profit | جني الربح | 25 % | from 1, up to 500 | `basic_take_profit_pct` |
 | Stop-loss | وقف الخسارة | 12 % | from 1, up to 50 | `basic_stop_loss_pct` |
+| Stop-loss enabled | تفعيل وقف الخسارة | on | on, off | `stop_loss_enabled` |
 | Max open positions | أقصى صفقات مفتوحة | 2 | from 1, up to 20 | `basic_max_open_positions` |
+
+## Captain Moatamed
+
+| Setting | Arabic | Default | Allowed | Name in the API |
+|---|---|---|---|---|
+| Simple way of trading in use | طريقة التداول البسيطة الشغالة | OFF | OFF, CAPTAIN, SNATCH | `simple_style` |
+| Min holders | أقل عدد holders | 250 | from 0 | `captain_min_holders` |
+| Min market cap | أقل ماركت كاب | 10000 $ | from 0 | `captain_min_market_cap_usd` |
+| Max market cap (0 = no limit) | أقصى ماركت كاب (0 = مفيش حد) | 0 $ | from 0 | `captain_max_market_cap_usd` |
+| Buy amount | ادخل بـ | 50 $ | above 0 | `captain_buy_usd` |
+| Stop-loss enabled | الستوب لوز شغال | on | on, off | `captain_stop_loss_enabled` |
+| Stop-loss | الستوب لوز | 30 % | above 0, up to 90 | `captain_stop_loss_pct` |
+| Take-profit | جني الربح | 200 % | above 0, up to 1000 | `captain_take_profit_pct` |
+| Trailing stop starts at | الـ trailing يبدأ من | 100 % | above 0, up to 1000 | `captain_trailing_activation_pct` |
+| Trailing stop distance | مسافة الـ trailing | 25 % | above 0, up to 90 | `captain_trailing_distance_pct` |
+| Max holding time | أقصى مدة للصفقة | 720 min | above 0 | `captain_max_hold_minutes` |
+| Max open trades | أقصى صفقات مفتوحة | 5 | from 1, up to 50 | `captain_max_open_positions` |
+| Simple ways: stop buying at daily loss (0 = off) | الطرق البسيطة: وقّف الشراء عند خسارة يومية (0 = مقفول) | 100 $ | from 0 | `simple_daily_loss_usd` |
+
+## Snatch & run
+
+| Setting | Arabic | Default | Allowed | Name in the API |
+|---|---|---|---|---|
+| Min holders | أقل عدد holders | 250 | from 0 | `snatch_min_holders` |
+| Min market cap | أقل ماركت كاب | 10000 $ | from 0 | `snatch_min_market_cap_usd` |
+| Max market cap (0 = no limit) | أقصى ماركت كاب (0 = مفيش حد) | 0 $ | from 0 | `snatch_max_market_cap_usd` |
+| Buy amount | ادخل بـ | 20 $ | above 0 | `snatch_buy_usd` |
+| Take profit at | اكسب كام % | 25 % | above 0, up to 1000 | `snatch_take_profit_pct` |
+| Stop-loss enabled | الستوب لوز شغال | off | on, off | `snatch_stop_loss_enabled` |
+| Stop-loss | الستوب لوز | 15 % | above 0, up to 90 | `snatch_stop_loss_pct` |
+| Max holding time | أقصى مدة للصفقة | 60 min | above 0 | `snatch_max_hold_minutes` |
+| Max open trades | أقصى صفقات مفتوحة | 10 | from 1, up to 50 | `snatch_max_open_positions` |
 
 ## Amounts in SOL & profit levels
 

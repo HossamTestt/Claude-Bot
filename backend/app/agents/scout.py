@@ -12,7 +12,7 @@ from app.integrations.dexscreener import DexScreenerClient, parse_pair
 from app.integrations.geckoterminal import GeckoTerminalClient
 from app.integrations.pumpportal import PumpPortalClient
 from app.schemas.agents import Candidate, MarketData
-from app.schemas.config import SnipeProfile, Strategy, TradingConfig
+from app.schemas.config import SnipeProfile, Strategy, TradingConfig, simple_style
 
 IGNORED_MINTS = {
     "So11111111111111111111111111111111111111112",  # wSOL
@@ -77,7 +77,9 @@ class ScoutAgent(BaseAgent):
             sources = dict(discovered)
             events += [DiscoveryEvent(mint=m, source=src, seen_at=now) for m, src in discovered]
             if self.pumpportal is not None:
-                for m, src in self.pumpportal.recent_mints(graduated_only=cfg.pump_graduated_only):
+                # a simple style buys from any source, so Pump.fun coins still on the curve are scanned too
+                graduated_only = cfg.pump_graduated_only and not simple_style(cfg)
+                for m, src in self.pumpportal.recent_mints(graduated_only=graduated_only):
                     sources.setdefault(m, src)
                 events += [e for e in (from_pumpportal(x) for x in self.pumpportal.recent_events(limit=250)) if e is not None]
             pool_profiles = {SnipeProfile.NEW_POOL, SnipeProfile.PUMPSWAP_DEX}

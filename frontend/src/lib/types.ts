@@ -110,6 +110,7 @@ export interface Risk {
   consecutive_losses?: number;
   max_consecutive_losses?: number;
   stop_loss_pct?: number;
+  stop_loss_enabled?: boolean;
   take_profit_pct?: number;
   trailing_activation_pct?: number;
   trailing_distance_pct?: number;

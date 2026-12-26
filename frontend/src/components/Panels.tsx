@@ -308,7 +308,7 @@ export function RiskPanel({ r }: { r: Dashboard["risk"] | undefined }) {
             <Stat label="Losses in a row" value={`${r.consecutive_losses} of ${r.max_consecutive_losses}`} tone={(r.consecutive_losses ?? 0) > 0 ? "down" : undefined} />
           </div>
           <dl className="num grid grid-cols-2 gap-x-6 gap-y-1.5 border-t border-line pt-4 text-[14px]">
-            <div className="flex justify-between"><dt className="text-muted">Stop-loss</dt><dd>-{r.stop_loss_pct}%</dd></div>
+            <div className="flex justify-between"><dt className="text-muted">Stop-loss</dt><dd>{r.stop_loss_enabled === false ? "Off" : `-${r.stop_loss_pct}%`}</dd></div>
             <div className="flex justify-between"><dt className="text-muted">Target</dt><dd>+{r.take_profit_pct}%</dd></div>
             <div className="flex justify-between"><dt className="text-muted">Trailing from</dt><dd>+{r.trailing_activation_pct}%</dd></div>
             <div className="flex justify-between"><dt className="text-muted">Trade size</dt><dd>{r.max_position_pct}%</dd></div>

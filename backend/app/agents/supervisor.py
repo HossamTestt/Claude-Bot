@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from app.agents.base import AgentStatus, BaseAgent
-from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filters, dex_profile_signal, flow_precheck, position_cap_usd
+from app.agents.risk import PositionView, classify_dex_profile, dex_profile_filters, dex_profile_signal, flow_precheck, position_cap_usd, simple_filters
 from app.db.models import (
     AnalysisResult,
     ApiIntegration,
@@ -54,13 +54,14 @@ from app.engine import market_validation
 from app.integrations.jupiter import LAMPORTS_PER_SOL, SOL_MINT
 from app.integrations.pumpfun import LaunchObservation
 from app.schemas.agents import AnalysisReport, Candidate, FactorScore, MarketData, RiskDecisionStatus, SecurityReport, Tier, Verdict
-from app.schemas.config import EmergencyAction, SnipeProfile, Source, Strategy, TradingConfig, TradingMode, effective_config, exit_rules, strategy_params
+from app.schemas.config import EmergencyAction, SnipeProfile, Source, Strategy, TradingConfig, TradingMode, effective_config, exit_rules, simple_style, strategy_params
 from app.services import Services
 
 log = logging.getLogger(__name__)
 
 LIVE_CONFIRMATION_PHRASE = "I AUTHORIZE LIVE TRADING WITH REAL FUNDS"
 PARTIAL_REASON = "PARTIAL_TP"
+SIMPLE_LOSS_BLOCK_MINUTES = 24 * 60  # a simple style never buys a coin again within a day of losing on it
 DEMO_MIN_BALANCE_USD = 10.0
 DEMO_MAX_BALANCE_USD = 1_000_000.0
 DEMO_MAX_HOURS = 48.0
@@ -505,7 +506,9 @@ class Supervisor(BaseAgent):
                         summary[k] += res.get(k, 0)
                 except Exception as e:
                     await self.svc.logger.log("ERROR", self.name, "pipeline_error", f"{c.symbol or c.mint[:8]}: {type(e).__name__}: {e}")
-            if snipe and SnipeProfile.PUMP_FUN_EARLY_LAUNCH in cfg.snipe_profiles and cfg.sources.pumpfun.enabled and not self._stopping.is_set():
+            # simple styles judge Pump.fun coins with the same rules as every other coin, in the scan above
+            if (snipe and not simple_style(cfg) and SnipeProfile.PUMP_FUN_EARLY_LAUNCH in cfg.snipe_profiles and cfg.sources.pumpfun.enabled
+                    and not self._stopping.is_set()):
                 try:
                     res = await self.launch_cycle()
                     for k in ("passed", "rejected", "opportunities", "entries"):
@@ -552,10 +555,13 @@ class Supervisor(BaseAgent):
         # ---- FILTER ----
         sec = await self.svc.filter.check(c, cfg.filters)
         snipe = cfg.strategy == Strategy.SNIPE
+        simple = simple_style(cfg)
         profile: SnipeProfile | None = None
         snipe_blockers: list[str] = []
-        is_pinned = snipe and c.mint in self.pinned_mints()
-        if snipe:
+        is_pinned = snipe and not simple and c.mint in self.pinned_mints()
+        if simple:  # الكابتن معتمد / انتش واجري: one short list of rules for every coin, whatever its source or age
+            snipe_blockers = simple_filters(c, sec, cfg)
+        elif snipe:
             profile, why = classify_dex_profile(c, cfg, pinned=is_pinned)
             # a coin we already sniped is scalped (chart, pullback, bounce), not sniped again; without a chart it could never re-enter
             again = (profile in (None, SnipeProfile.NEW_POOL) and cfg.scalp_enabled and (c.market.dex_id or "").lower() != "pumpfun"
@@ -592,10 +598,11 @@ class Supervisor(BaseAgent):
                 to = {Verdict.PASS: State.FILTER_PASSED, Verdict.REJECT: State.FILTER_REJECTED, Verdict.REVIEW: State.FILTER_REVIEW}[sec.verdict]
                 await lifecycle.transition(s, opp, to, "FILTER", {"reasons": sec.reasons[:10]})
         label = c.symbol or c.mint[:8]
+        tag = simple.value if simple else profile  # what the log calls the rules that judged the coin
         if snipe:
             if snipe_blockers:
                 out["rejected"] += 1
-                await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: SNIPE{f' {profile}' if profile else ''} skip — {'; '.join(snipe_blockers[:4])}",
+                await self.svc.logger.log("INFO", "FILTER", "snipe_reject", f"{label}: SNIPE{f' {tag}' if tag else ''} skip — {'; '.join(snipe_blockers[:4])}",
                                           {"mint": c.mint, "reasons": snipe_blockers, "profile": profile})
                 return out
         elif sec.verdict != Verdict.PASS:
@@ -605,7 +612,7 @@ class Supervisor(BaseAgent):
             return out
         out["passed"] += 1
         if snipe:
-            await self.svc.logger.log("INFO", "FILTER", "snipe_pass", f"{label}: {profile}: real token, exit looks possible (standard verdict {sec.verdict.value})",
+            await self.svc.logger.log("INFO", "FILTER", "snipe_pass", f"{label}: {tag}: real token, exit looks possible (standard verdict {sec.verdict.value})",
                                       {"mint": c.mint, "profile": profile})
         else:
             await self.svc.logger.log("INFO", "FILTER", "token_pass", f"{label}: PASS (no rejection rule fired on available data)", {"mint": c.mint})
@@ -616,7 +623,9 @@ class Supervisor(BaseAgent):
                                          .order_by(MarketSnapshot.created_at).limit(50))).scalars())
         ana = await self.svc.analyst.analyse(c, sec, cfg, hist)
         snipe_ta: dict[str, Any] | None = None
-        if snipe:
+        if simple:  # no chart, no dip to wait for: only the rule about coins traded before
+            sig_ok, sig_msg = await self._simple_reentry(token_id, cfg)
+        elif snipe:
             new_pool = profile == SnipeProfile.NEW_POOL  # order flow only: no chart exists yet
             sig_ok, sig_msg = (True, "") if new_pool else flow_precheck(profile, c, cfg)
             if sig_ok:
@@ -650,13 +659,13 @@ class Supervisor(BaseAgent):
                 await lifecycle.transition(s, opp, to, "ANALYST", {"tier": ana.tier.value})
         await self.svc.logger.log("INFO", "ANALYST", "token_scored", f"{label}: {ana.explanation}", {"mint": c.mint, "score": ana.score, "tier": ana.tier.value})
         if snipe:
-            await self.svc.logger.log("INFO", "ANALYST", "snipe_signal" if sig_ok else "snipe_no_signal", f"{label}: {profile}: {sig_msg}",
+            await self.svc.logger.log("INFO", "ANALYST", "snipe_signal" if sig_ok else "snipe_no_signal", f"{label}: {tag}: {sig_msg}",
                                       {"mint": c.mint, "profile": profile})
             if not sig_ok:
                 if is_pinned:
                     self._pin_note(c.mint, "waiting", sig_msg)
                 return out
-            self._entry_reason[c.mint] = f"{profile}: {sig_msg}"
+            self._entry_reason[c.mint] = f"{tag}: {sig_msg}"
             out["opportunities"] += 1
             entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana, profile=profile, entry_issues=[])
             out["entries"] += 1 if entered else 0
@@ -682,6 +691,27 @@ class Supervisor(BaseAgent):
         entered = await self.evaluate_and_enter(opp_id, token_id, c, sec, ana)
         out["entries"] += 1 if entered else 0
         return out
+
+    async def _simple_reentry(self, token_id: int, cfg: TradingConfig) -> tuple[bool, str]:
+        """A simple style buys a coin again after a winning trade (short cooldown), never within a day of a losing one."""
+        broker = self.execution_broker(Source.DEX)
+        mode = broker.mode if broker else cfg.mode.value
+        since = await self.paper_since() if mode == "PAPER" else None
+        async with self.svc.db.session() as s:
+            q = select(Position).where(Position.token_id == token_id, Position.mode == mode, Position.status == "CLOSED",
+                                       Position.exit_reason.not_in(IGNORED_EXITS))
+            if since is not None:
+                q = q.where(Position.created_at >= since)
+            last = (await s.execute(q.order_by(Position.closed_at.desc()).limit(1))).scalars().first()
+        if last is None or last.closed_at is None:
+            return True, "first trade on this coin"
+        won = (last.realized_pnl_usd or 0) > 0
+        closed = last.closed_at if last.closed_at.tzinfo else last.closed_at.replace(tzinfo=UTC)
+        mins = (datetime.now(UTC) - closed).total_seconds() / 60
+        wait = cfg.scalp_reentry_cooldown_minutes if won else SIMPLE_LOSS_BLOCK_MINUTES
+        if mins < wait:
+            return False, f"last trade on this coin {'won' if won else 'lost'} {mins:.0f} min ago: not again for {wait:g} min"
+        return True, "again after a win" if won else "a day after a loss"
 
     async def _sniped_before(self, token_id: int) -> bool:
         broker = self.execution_broker(Source.DEX)
@@ -1116,14 +1146,14 @@ class Supervisor(BaseAgent):
             return False
         label = c.symbol or c.mint[:8]
         mood = self.mood.reading
-        if cfg.mood_gate_enabled and mood.mood == Mood.COLD:
+        if cfg.mood_gate_enabled and mood.mood == Mood.COLD and not simple_style(cfg):
             why = f"market mood COLD ({mood.reason}): keeping cash"
             async with self.svc.db.session() as s:
                 opp = await s.get(Opportunity, opp_id)
                 await lifecycle.transition(s, opp, State.RISK_REJECTED, "RISK", {"reasons": [why]})
             await self.svc.logger.log("INFO", "RISK", "trade_rejected", f"{label}: {why}", {"mint": c.mint, "mood": mood.to_dict()})
             return False
-        why_not = source_issues(cfg, source, c.market)
+        why_not = [] if simple_style(cfg) else source_issues(cfg, source, c.market)  # a simple style has its own coin limits
         since = await self.paper_since() if mode == "PAPER" else None
         async with self.svc.db.session() as s:
             taken = await claim_issue(s, token_id, mode, source, since, picked=c.mint in self.pinned_mints())
@@ -1337,7 +1367,7 @@ class Supervisor(BaseAgent):
                 pos = Position(token_id=token_id, opportunity_id=opp_id, mode=broker.mode, status="OPEN", qty_raw=str(fill.filled_out_raw),
                                decimals=decimals, entry_price_usd=fill.fill_price_usd, cost_usd=fill.notional_usd, entry_fees_usd=fill.fee_usd,
                                last_price_usd=price, last_price_at=datetime.now(UTC), high_water_price_usd=fill.fill_price_usd,
-                               stop_loss_price_usd=fill.fill_price_usd * (1 - rules["stop_loss_pct"] / 100),
+                               stop_loss_price_usd=fill.fill_price_usd * (1 - rules["stop_loss_pct"] / 100) if rules.get("stop_loss_enabled", True) else 0.0,
                                take_profit_price_usd=fill.fill_price_usd * (1 + rules["target"] / 100) if rules["target"] else None,
                                exit_params=rules, tp_done=0,
                                strategy=strategy, profile=profile, source=source.value, source_ref=decision.get("ref"), entry_liquidity_usd=c.market.liquidity_usd)
@@ -1359,9 +1389,10 @@ class Supervisor(BaseAgent):
             self.exec_fail_streak = 0
             why = self._entry_reason.pop(c.mint, None)
             spx = strategy_params(cfg, strategy, profile)
+            sl_txt = f"وقف الخسارة -{spx['stop_loss_pct']:g}%" if spx.get("stop_loss_enabled", True) else "وقف الخسارة: متوقف"
             self.notify(f"🟢 <b>شراء {html.escape(c.symbol or c.mint[:6])}</b> [{profile or strategy} · {broker.mode}]\n"
                         f"الحجم ${fill.notional_usd:,.2f} بسعر ${fill.fill_price_usd:.8g}\n"
-                        f"هدف الربح +{spx['take_profit_pct']:g}% · وقف الخسارة -{spx['stop_loss_pct']:g}%"
+                        f"هدف الربح +{spx['take_profit_pct']:g}% · {sl_txt}"
                         + (f"\nالسبب: {html.escape(why[:200])}" if why else ""))
         else:
             await self.svc.logger.log("WARNING", "EXECUTOR", "execution_failed", f"{c.symbol}: BUY failed — {fill.error}", {"order_id": order_id})

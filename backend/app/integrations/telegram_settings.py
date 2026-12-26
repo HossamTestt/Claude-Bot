@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from app.schemas import settings_catalog as cat
-from app.schemas.config import BASIC_KEYS, OPERATIONAL_KEYS, PRESETS, SettingsMode, TradingMode, parse_tp_levels
+from app.schemas.config import BASIC_KEYS, OPERATIONAL_KEYS, PRESETS, SettingsMode, SimpleStyle, TradingMode, parse_tp_levels, simple_style
 
 Keyboard = list[list[tuple[str, str]]]
 PAGE = 10
@@ -41,7 +41,7 @@ UNITS = {"min": " د", "s": " ث", "h": " س", "SOL": " SOL", "bps": " bps", "ms
 CHOICES = {
     "PAPER": "PAPER (تجريبي)", "APPROVAL": "APPROVAL (بموافقتك)", "LIVE": "LIVE (فلوس حقيقية)", "STANDARD": "🛡 Standard", "SNIPE": "🎯 Snipe",
     "PUMP_FUN_EARLY_LAUNCH": "🚀 Pump.fun جديد", "PUMPSWAP_DEX": "🎓 PumpSwap", "DEX_SCALPING": "⚡ اسكالب DEX",
-    "NEW_POOL": "🆕 Pools جديدة", "BASIC": "✨ بسيط", "ADVANCED": "🧰 متقدم", "TRADE": "🛡 تداول", "SCALP": "⚡ اسكالب", "CLOSE_ALL": "يقفل كل الصفقات", "HOLD": "يوقف الشراء بس",
+    "NEW_POOL": "🆕 Pools جديدة", "OFF": "🧰 الإعدادات المتقدمة", "CAPTAIN": "🧢 الكابتن معتمد", "SNATCH": "🎯 انتش واجري", "BASIC": "✨ بسيط", "ADVANCED": "🧰 متقدم", "TRADE": "🛡 تداول", "SCALP": "⚡ اسكالب", "CLOSE_ALL": "يقفل كل الصفقات", "HOLD": "يوقف الشراء بس",
 }
 
 
@@ -59,6 +59,53 @@ def fmt(key: str, v: Any) -> str:
     unit = cat.BY_KEY[key].unit
     s = f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"
     return f"${s}" if unit == "$" else f"{s}{UNITS.get(unit, unit)}"
+
+
+def _n(v: float) -> str:
+    return f"{v:,.0f}" if float(v).is_integer() else f"{v:g}"
+
+
+def _hold(minutes: float) -> str:
+    return f"{_n(minutes / 60)} س" if minutes >= 120 else f"{_n(minutes)} د"
+
+
+def _exits(sp: dict, buy_sol: float, tp_levels: str) -> list[str]:
+    amount = f"{_n(buy_sol)} SOL" if buy_sol else f"${_n(sp['max_position_usd'])} (بحد أقصى {_n(sp['position_pct'])}% من الرصيد)"
+    tp = tp_levels or f"+{_n(sp['take_profit_pct'])}%"
+    sl = f"-{_n(sp['stop_loss_pct'])}%" if sp["stop_loss_enabled"] else "مقفول ❌"
+    return [f"💵 الشراء: {amount} · لحد {sp['max_open_positions']} صفقات مفتوحة",
+            f"✅ جني الربح: {tp} · 🛑 ستوب لوز: {sl}",
+            f"📈 Trailing: يبدأ من +{_n(sp['trailing_activation_pct'])}% ويبيع لو نزل {_n(sp['trailing_distance_pct'])}% · ⏱ أقصى مدة: {_hold(sp['max_hold_minutes'])}"]
+
+
+def preset_details(saved: Any) -> list[str]:
+    """What a preset trades with, in a few lines: the effective settings (Basic mode resolved), not the raw file."""
+    from app.schemas.config import SnipeProfile, Strategy, effective_config, strategy_params
+
+    cfg = effective_config(saved)
+    lines = [f"🎯 الاستراتيجية: {CHOICES[cfg.settings_mode.value]} · {CHOICES[cfg.strategy.value]}"]
+    if cfg.strategy == Strategy.SNIPE:
+        lines.append("🧭 بيدوّر في: " + (" · ".join(CHOICES[p.value] for p in cfg.snipe_profiles) or "مفيش"))
+        main = [p for p in cfg.snipe_profiles if p != SnipeProfile.DEX_SCALPING]
+        lines += _exits(strategy_params(cfg, Strategy.SNIPE, main[0] if main else SnipeProfile.DEX_SCALPING), cfg.buy_amount_sol, cfg.tp_levels)
+        if main and SnipeProfile.DEX_SCALPING in cfg.snipe_profiles:
+            own = _exits(strategy_params(cfg, Strategy.SNIPE, SnipeProfile.DEX_SCALPING), cfg.buy_amount_sol, cfg.tp_levels)
+            if own != lines[-3:]:
+                lines += [f"{CHOICES['DEX_SCALPING']}:", *own]
+    else:
+        lines += _exits(strategy_params(cfg, Strategy.STANDARD), cfg.buy_amount_sol, cfg.tp_levels)
+    src = cfg.sources
+    on = [(name, r) for name, r in (("Pump.fun", src.pumpfun), ("DEX", src.dex), ("Telegram", src.telegram), ("Calls", src.calls),
+                                     ("Copy", src.copy_wallets)) if r.enabled]
+    lines.append("🔎 المصادر: " + (" · ".join(name + (f" (ماركت كاب ≥ ${_n(r.min_market_cap_usd)})" if r.min_market_cap_usd else "")
+                                             for name, r in on) or "مفيش"))
+    curve = cfg.strategy == Strategy.SNIPE and SnipeProfile.PUMP_FUN_EARLY_LAUNCH in cfg.snipe_profiles
+    lines.append(f"🛡 الأمان: ماركت كاب ≥ ${_n(cfg.safety_min_market_cap_usd)} · holders ≥ {cfg.snipe_min_holders}"
+                 + (f" (على Pump.fun: {cfg.early_min_unique_buyers} مشتري مختلف)" if curve else "")
+                 + f" · المطوّر ≤ {_n(cfg.safety_max_dev_pct)}% · Top 10 ≤ {_n(cfg.safety_max_top10_pct)}%")
+    if cfg.strategy == Strategy.SNIPE:
+        lines.append(f"🔁 يرجع لنفس العملة: لحد {cfg.scalp_max_reentries} مرات بعد المكسب · بعد الخسارة يستنى {_hold(cfg.snipe_loss_cooldown_minutes)}")
+    return lines
 
 
 def clean(x: float) -> str:
@@ -98,10 +145,21 @@ def parse_value(key: str, raw: str) -> Any:
     return int(round(x)) if k == "int" else x
 
 
+# The two simple ways to trade: the few settings their screen shows (the rest are in the advanced settings).
+SIMPLE = {
+    "captain": (SimpleStyle.CAPTAIN, "🧢 الكابتن معتمد", ("captain_min_holders", "captain_min_market_cap_usd", "captain_max_market_cap_usd",
+                                                       "captain_buy_usd", "captain_stop_loss_enabled")),
+    "snatch": (SimpleStyle.SNATCH, "🎯 انتش واجري", ("snatch_min_holders", "snatch_min_market_cap_usd", "snatch_max_market_cap_usd",
+                                                    "snatch_buy_usd", "snatch_take_profit_pct", "snatch_stop_loss_enabled")),
+}
+SIMPLE_OF = {k: name for name, (_, _, keys) in SIMPLE.items() for k in keys}
+SIMPLE_KEY_PREFIXES = ("captain_", "snatch_", "simple_")
+
+
 class SettingsMenu:
     """Mixin for TelegramBot (uses its sup / send / edit)."""
 
-    CALLBACKS = ("sh", "sc", "ss", "sp", "sv", "sm", "si", "sr")
+    CALLBACKS = ("sh", "sc", "ss", "sp", "sv", "sm", "si", "sr", "st")
 
     def _init_settings(self) -> None:
         self.awaiting: dict[int, tuple[str, float]] = {}  # chat -> (setting waiting for a typed value, deadline)
@@ -113,6 +171,40 @@ class SettingsMenu:
             await self.send(chat_id, text, kb)  # type: ignore[attr-defined]
 
     # ---------------------------------------------------------------- screens
+    def simple_screen(self, name: str) -> tuple[str, Keyboard]:
+        """الكابتن معتمد / انتش واجري: its few settings, and the button that makes the bot trade this way."""
+        style, title, keys = SIMPLE[name]
+        c = self.sup.saved_cfg  # type: ignore[attr-defined]
+        on = simple_style(c) == style and c.settings_mode == SettingsMode.ADVANCED
+        kb: Keyboard = []
+        for k in keys:
+            v = cat.get(c, k)
+            if isinstance(v, bool):
+                kb.append([(f"{'✅' if v else '❌'} {cat.BY_KEY[k].ar}", f"sp:{k}:{'off' if v else 'on'}")])
+            else:
+                shown = "مفيش حد" if k.endswith("max_market_cap_usd") and not v else fmt(k, v)
+                kb.append([(f"{cat.BY_KEY[k].ar}: {shown}", f"ss:{k}")])
+        kb.append([("⏹ اقفل الطريقة دي", f"st:{name}:off")] if on else [(f"▶️ شغّل {title}", f"st:{name}:on")])
+        kb.append([("🏠 القائمة", "home")])
+        if style == SimpleStyle.CAPTAIN:
+            plan = (f"جني الربح +{c.captain_take_profit_pct:g}% · الـ trailing من +{c.captain_trailing_activation_pct:g}%"
+                    f" ويبيع لو نزل {c.captain_trailing_distance_pct:g}%")
+        else:
+            plan = f"بيبيع عند +{c.snatch_take_profit_pct:g}% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ"
+        state = "شغال ✅" if on else "مش شغال"
+        loss = f"\nبيوقف الشراء لو خسر ${c.simple_daily_loss_usd:,.0f} في اليوم." if c.simple_daily_loss_usd else ""
+        return (f"<b>{_e(title)}</b> · {state}\nبيشتري أي عملة مش نصب وفيها بيع وشرا، من أي مصدر.\n{_e(plan)}{loss}\n"
+                f"الوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · اضغط على أي إعداد لتغييره.", kb)
+
+    async def set_simple(self, name: str, on: bool) -> None:
+        """Make the bot trade one simple way (any coin source, Snipe engine, advanced settings), or go back to the detailed settings."""
+        style = SIMPLE[name][0]
+        patch: dict[str, Any] = ({"simple_style": style.value, "strategy": "SNIPE", "settings_mode": "ADVANCED",
+                                  "sources": {"pumpfun": {"enabled": True}, "dex": {"enabled": True}}} if on else {"simple_style": "OFF"})
+        await self.sup.svc.config.update_trading(patch, "TELEGRAM")  # type: ignore[attr-defined]
+        await self.sup.svc.logger.log("WARNING", "SUPERVISOR", "config_updated",  # type: ignore[attr-defined]
+                                      f"Simple style {style.value if on else 'OFF'} from Telegram", {"keys": list(patch)})
+
     def home_screen(self) -> tuple[str, Keyboard]:
         c = self.sup.saved_cfg  # type: ignore[attr-defined]
         if c.settings_mode == SettingsMode.BASIC:
@@ -122,7 +214,9 @@ class SettingsMenu:
                     [*rows, *[[(f"{s.icon} {s.ar}", f"sc:{s.id}")] for s in cat.SECTIONS if s.id.startswith("src_")], [("وضع التداول", "ss:mode"), ("📦 إعداداتي", "presets")], [("🏠 القائمة", "home")]])
         text = (f"⚙️ <b>الإعدادات</b>\nالوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · الاستراتيجية: <b>{_e(fmt('strategy', str(c.strategy)))}</b>\n"
                 f"الصفقة: {fmt('snipe_position_pct', c.snipe_position_pct)} من الرصيد، بحد أقصى {fmt('snipe_max_position_usd', c.snipe_max_position_usd)}\n"
-                f"الربح +{c.snipe_take_profit_pct:g}% · الوقف -{c.snipe_stop_loss_pct:g}% · المدة {c.snipe_max_hold_minutes:g} د\n\n"
+                f"الربح +{c.snipe_take_profit_pct:g}% · "
+                + (f"الوقف -{c.snipe_stop_loss_pct:g}%" if c.stop_loss_enabled else "الوقف: متوقف")
+                + f" · المدة {c.snipe_max_hold_minutes:g} د\n\n"
                 "اختار قسم. التغييرات بتتطبق على الصفقات الجديدة، وLIVE مش بيتفعّل من هنا.")
         btns = [(f"{s.icon} {s.ar}", f"sc:{s.id}") for s in cat.SECTIONS]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
@@ -148,7 +242,7 @@ class SettingsMenu:
 
     def setting_screen(self, key: str, proposed: Any = None) -> tuple[str, Keyboard]:
         s, k, cur = cat.BY_KEY[key], cat.kind(key), cat.get(self.sup.saved_cfg, key)  # type: ignore[attr-defined]
-        back = [("⬅️ رجوع", f"sc:{cat.SECTION_OF[key]}:{self._page_of(key)}"), ("🏠 القائمة", "home")]
+        back = [("⬅️ رجوع", f"st:{SIMPLE_OF[key]}" if key in SIMPLE_OF else f"sc:{cat.SECTION_OF[key]}:{self._page_of(key)}"), ("🏠 القائمة", "home")]
         lines = [f"<b>{_e(s.ar)}</b>", f"<i>{_e(s.en)}</i>", "", f"القيمة الحالية: <b>{_e(fmt(key, cur))}</b>"]
         kb: Keyboard = []
         if k == "multi":
@@ -197,7 +291,8 @@ class SettingsMenu:
         if keys == ("mode",):
             await sup.set_mode(TradingMode(value), actor="TELEGRAM")
             return
-        if sup.saved_cfg.settings_mode == SettingsMode.BASIC and not {k.split(".")[0] for k in keys} <= BASIC_KEYS | OPERATIONAL_KEYS:
+        own = {k.split(".")[0] for k in keys if not k.startswith(SIMPLE_KEY_PREFIXES)}  # the simple ways keep their own settings
+        if sup.saved_cfg.settings_mode == SettingsMode.BASIC and not own <= BASIC_KEYS | OPERATIONAL_KEYS:
             raise ValueError("انت في الوضع البسيط، والإعداد ده بيشتغل في المتقدم بس. غيّر الوضع من /settings")
         values: dict[str, Any] = {}
         for k in keys:
@@ -224,6 +319,10 @@ class SettingsMenu:
                 screen = self.home_screen()
             else:
                 screen = self.presets_screen(n)
+        elif cmd == "st" and key in SIMPLE:
+            if args[1:2] in (["on"], ["off"]):
+                await self.set_simple(key, args[1] == "on")
+            screen = self.simple_screen(key)
         elif cmd in ("ss", "sp", "sv", "sm", "si") and key in cat.BY_KEY:
             screen = await self._setting_action(chat_id, cmd, key, args[1] if len(args) > 1 else "")
         else:
@@ -250,7 +349,7 @@ class SettingsMenu:
                     return self.setting_screen(key, v)
                 await self.apply_setting((key,), v)
             if cat.kind(key) == "bool":
-                return self.section_screen(cat.SECTION_OF[key], self._page_of(key))
+                return self.simple_screen(SIMPLE_OF[key]) if key in SIMPLE_OF else self.section_screen(cat.SECTION_OF[key], self._page_of(key))
         return self.setting_screen(key)
 
     async def on_typed_value(self, chat_id: int, text: str) -> bool:

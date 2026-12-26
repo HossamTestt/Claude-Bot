@@ -43,6 +43,7 @@ def test_risky_changes():
     assert cat.is_risky("snipe_stop_loss_pct", 10, 12) and not cat.is_risky("snipe_stop_loss_pct", 10, 8)
     assert cat.is_risky("new_pool_min_lp_locked_pct", 90, 80)
     assert cat.is_risky("mood_gate_enabled", True, False) and not cat.is_risky("mood_gate_enabled", False, True)
+    assert cat.is_risky("stop_loss_enabled", True, False) and not cat.is_risky("stop_loss_enabled", False, True)
     assert cat.is_risky("autonomous", False, True)
     assert cat.is_risky("daily_loss_limit_sol", 1, 0) and not cat.is_risky("daily_loss_limit_sol", 0, 1)  # 0 switches the limit off
     assert cat.is_risky("sources.dex.paper", True, False) and not cat.is_risky("sources.dex.paper", False, True)

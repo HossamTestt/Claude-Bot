@@ -464,6 +464,50 @@ SOL). هتابعه تلقائي. | SOL). I will keep checking it.
 شراء يدوي من تيليجرام | Manual buy from Telegram
 🌐 English | 🌐 العربية
 ← | →
+دوس على واحدة تشوف تفاصيلها. | Tap one to see its details.
+⚙️ كل الإعدادات | ⚙️ All settings
+🧰 <b>إعدادات متقدمة</b> | 🧰 <b>Advanced settings</b>
+كل الإعدادات التفصيلية هنا. لما تختار Snipe أو Standard، البوت بيتداول بيها بدل الكابتن معتمد و انتش واجري. | Every detailed setting is here. When you choose Snipe or Standard, the bot trades with it instead of Captain Moatamed or Snatch & run.
+🧰 إعدادات متقدمة ✅ | 🧰 Advanced settings ✅
+🧰 إعدادات متقدمة | 🧰 Advanced settings
+🧰 الإعدادات المتقدمة | 🧰 Advanced settings
+🧢 الكابتن معتمد ✅ | 🧢 Captain Moatamed ✅
+🎯 انتش واجري ✅ | 🎯 Snatch & run ✅
+بيشتري أي عملة مش نصب وفيها بيع وشرا، من أي مصدر. | Buys any coin that is not a scam and has real buyers and sellers, from any source.
+بيوقف الشراء لو خسر $ | Stops buying after losing $
+ في اليوم. |  in a day.
+% · الـ trailing من + | % · trailing stop from +
+% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ | % · buys a coin again after a win, never after a loss
+بيبيع عند + | Sells at +
+مش شغال | not running
+مفيش حد | no limit
+⏹ اقفل الطريقة دي | ⏹ Switch this way off
+▶️ شغّل | ▶️ Start
+🎯 الاستراتيجية: | 🎯 Strategy:
+🧭 بيدوّر في: | 🧭 Looks in:
+مفيش | none
+💵 الشراء: | 💵 Buy:
+ (بحد أقصى |  (at most
+% من الرصيد) | % of the balance)
+ · لحد |  · up to
+ صفقات مفتوحة |  open trades
+ · 🛑 ستوب لوز: |  · 🛑 Stop-loss:
+📈 Trailing: يبدأ من + | 📈 Trailing: starts at +
+% ويبيع لو نزل | % and sells on a drop of
+% · ⏱ أقصى مدة: | % · ⏱ Max time:
+🔎 المصادر: | 🔎 Sources:
+ (ماركت كاب ≥ $ |  (market cap ≥ $
+🛡 الأمان: ماركت كاب ≥ $ | 🛡 Safety: market cap ≥ $
+ (على Pump.fun: |  (on Pump.fun:
+ مشتري مختلف) |  different buyers)
+ · المطوّر ≤ |  · dev ≤
+🔁 يرجع لنفس العملة: لحد | 🔁 Back into the same coin: up to
+ مرات بعد المكسب · بعد الخسارة يستنى |  times after a win · after a loss it waits
+وقف الخسارة: متوقف | stop-loss: off
+الوقف - | stop -
+الوقف: متوقف | stop: off
+ · المدة |  · time
+ · أقصى مدة |  · max time
 """
 
 

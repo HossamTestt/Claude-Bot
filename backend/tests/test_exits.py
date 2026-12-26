@@ -253,3 +253,28 @@ async def test_sol_limits_without_a_sol_price_refuse_the_entry(supervisor):
     pf = PortfolioState(1000, 1000, 0, 0, 1000, 0, 0)
     c = TradingConfig(buy_amount_sol=1, max_total_exposure_sol=5)
     assert position_cap_usd(pf, strategy_params(c), c) is None and sol_exposure_room_usd(pf, c) == 0
+
+
+# ---------------------------------------------------------------- stop-loss switch
+def test_stop_loss_disabled_never_triggers_stop_loss():
+    c = cfg(strategy="SNIPE", stop_loss_enabled=False, breakeven_trigger_pct=10)
+    assert step(c, 20, stop_loss_price=0.0).exit_reason is None
+    assert step(c, 100, high_water=111, stop_loss_price=0.0).stop_loss_price == pytest.approx(100.5)
+    assert step(c, 100, high_water=111, stop_loss_price=100.5).exit_reason == "BREAKEVEN_STOP"
+
+
+@pytest.mark.asyncio
+async def test_stop_loss_disabled_opens_with_zero_stop_and_holds_on_drop(supervisor, market, db):
+    await supervisor.svc.config.update_trading({"stop_loss_enabled": False}, "test")
+    t = market.add(FakeToken(GOOD, "GOOD"))
+    assert (await supervisor.scan_cycle())["entries"] == 1
+    p = await only(db)
+    assert p.stop_loss_price_usd == 0.0
+    assert p.exit_params["stop_loss_enabled"] is False
+    t.price *= 0.5
+    await supervisor.monitor_cycle()
+    p = await only(db)
+    assert p.status == "OPEN"
+    await supervisor.svc.config.update_trading({"stop_loss_enabled": True}, "test")
+    await supervisor.monitor_cycle()
+    assert (await only(db)).status == "OPEN"  # open position keeps the rules it opened with

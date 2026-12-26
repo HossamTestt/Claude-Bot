@@ -10,7 +10,7 @@ from typing import Any
 
 from app.agents.base import BaseAgent
 from app.schemas.agents import AnalysisReport, Candidate, RiskDecision, RiskDecisionStatus, SecurityReport, Tier, Verdict
-from app.schemas.config import SnipeProfile, Strategy, TradingConfig, exit_rules, strategy_params
+from app.schemas.config import SnipeProfile, Strategy, TradingConfig, exit_rules, simple_rules, simple_style, strategy_params
 
 
 @dataclass
@@ -70,6 +70,47 @@ def snipe_exit_blockers(cand: Candidate, sec: SecurityReport, cfg: TradingConfig
     min_liq = cfg.snipe_min_liquidity_usd if min_liquidity_usd is None else min_liquidity_usd
     if m.liquidity_usd is None or m.liquidity_usd < min_liq:
         out.append(f"liquidity ${m.liquidity_usd or 0:,.0f} < ${min_liq:,.0f} (exit would move the price too much)")
+    return out
+
+
+def simple_filters(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> list[str]:
+    """A simple style (الكابتن معتمد / انتش واجري) buys any coin that passes these, from any source:
+    not a scam (mint / freeze authority, sell tax, restrictive Token-2022, rug flag, honeypot flow), real buyers AND sellers,
+    and inside the style's holder and market-cap limits. The safety gate still runs before the buy (simulated sell included)."""
+    r = simple_rules(cfg)
+    f = sec.verified_facts or {}
+    m = cand.market
+    out: list[str] = []
+    if f.get("mint_authority"):
+        out.append("mint authority active (supply can be inflated)")
+    if f.get("freeze_authority"):
+        out.append("freeze authority active (your tokens could be frozen)")
+    elif "freeze_authority" not in f:
+        out.append("freeze authority could not be verified")
+    if (f.get("transfer_fee_pct") or 0) > 0:
+        out.append(f"transfer fee {f['transfer_fee_pct']}% (sell tax)")
+    if f.get("restrictive_extensions"):
+        out.append(f"restrictive Token-2022 extensions: {', '.join(f['restrictive_extensions'])}")
+    if f.get("rugcheck_rugged"):
+        out.append("RugCheck flags token as rugged")
+    buys = m.buys_h1 if m.buys_h1 is not None else m.buys_m5
+    sells = m.sells_h1 if m.sells_h1 is not None else m.sells_m5
+    if not buys or not sells:
+        out.append(f"no two-way trading: {buys or 0} buys / {sells or 0} sells")
+    elif buys >= 20 and sells < cfg.filters.min_h1_sells_if_buys:
+        out.append(f"honeypot-like flow: {buys} buys vs {sells} sells (nobody is selling)")
+    mcap = m.market_cap_usd or m.fdv_usd
+    if mcap is None:
+        out.append("market cap unknown")
+    elif mcap < r["min_market_cap_usd"]:
+        out.append(f"market cap ${mcap:,.0f} < ${r['min_market_cap_usd']:,.0f}")
+    elif r["max_market_cap_usd"] and mcap > r["max_market_cap_usd"]:
+        out.append(f"market cap ${mcap:,.0f} > ${r['max_market_cap_usd']:,.0f}")
+    if r["min_holders"]:
+        if sec.holder_count is None:
+            out.append("holder count unavailable")
+        elif sec.holder_count < r["min_holders"]:
+            out.append(f"only {sec.holder_count} holders (< {r['min_holders']})")
     return out
 
 
@@ -379,6 +420,8 @@ class RiskManager(BaseAgent):
             return f"{pf.consecutive_losses} consecutive losses ≥ limit {sp['max_consecutive_losses']:.0f}"
         if cfg.daily_loss_limit_sol and pf.sol_price_usd and -pf.pnl_today_usd >= cfg.daily_loss_limit_sol * pf.sol_price_usd:
             return f"Daily loss {-pf.pnl_today_usd / pf.sol_price_usd:.3f} SOL ≥ limit {cfg.daily_loss_limit_sol:g} SOL"
+        if simple_style(cfg) and cfg.simple_daily_loss_usd and -pf.pnl_today_usd >= cfg.simple_daily_loss_usd:
+            return f"Daily loss ${-pf.pnl_today_usd:,.2f} ≥ limit ${cfg.simple_daily_loss_usd:,.0f}"
         return None
 
     # ---------------- entry approval ----------------
@@ -403,8 +446,13 @@ class RiskManager(BaseAgent):
         snipe = cfg.strategy == Strategy.SNIPE
         sp = strategy_params(cfg, profile=profile if snipe else None)
         checks["strategy"] = str(cfg.strategy)
+        simple = simple_style(cfg)
         if signal_only:
             check("profile_rules", not entry_issues, "; ".join((entry_issues or [])[:4]))
+        elif simple:  # simple_filters ran: they are the whole entry rule
+            checks["simple_style"] = simple.value
+            check("simple_rules", entry_issues is not None and not entry_issues,
+                  "Simple rules: " + ("not evaluated" if entry_issues is None else "; ".join(entry_issues[:4])))
         elif snipe:
             # profile rules (filters, entry signal, re-entry engine) are computed by the profile functions in this module
             # and engine/launch.py; Risk refuses when they were not run or reported any issue
@@ -428,7 +476,7 @@ class RiskManager(BaseAgent):
         if prof_cap is not None:  # each profile has its own slot budget inside the shared SNIPE limit
             n = pf.profile_open.get(prof, 0)
             check("profile_positions", n < prof_cap, f"{prof}: {n} open ≥ its budget of {prof_cap}")
-        check("daily_trades", pf.trades_today < cfg.max_daily_trades, f"Daily trade limit {cfg.max_daily_trades} reached")
+        check("daily_trades", bool(simple) or pf.trades_today < cfg.max_daily_trades, f"Daily trade limit {cfg.max_daily_trades} reached")
         check("not_held", cand.mint not in pf.held_mints, "Already holding this token")
         check("cooldown", cand.mint not in pf.cooldown_mints, "Token in post-trade cooldown")
         liq = cand.market.liquidity_usd or 0
@@ -450,7 +498,7 @@ class RiskManager(BaseAgent):
             pf.cash_usd,
             liq * cfg.max_pool_share_pct / 100,
         )
-        if sp["risk_per_trade_pct"]:  # a wider stop gets a smaller position, so every stop costs about the same
+        if sp["risk_per_trade_pct"] and sp["stop_loss_enabled"]:  # a wider stop gets a smaller position, so every stop costs about the same
             size = min(size, pf.equity_usd * sp["risk_per_trade_pct"] / sp["stop_loss_pct"])
         exposure_room = pf.equity_usd * sp["max_exposure_pct"] / 100 - pf.exposure_usd  # global limit (all profiles together)
         exposure_room = min(exposure_room, sol_exposure_room_usd(pf, cfg))
@@ -477,7 +525,7 @@ class RiskManager(BaseAgent):
             size_usd=round(size, 2) if ok else 0.0,
             reasons=reasons,
             checks=checks,
-            stop_loss_price=price * (1 - sp["stop_loss_pct"] / 100) if price else None,
+            stop_loss_price=(price * (1 - sp["stop_loss_pct"] / 100) if sp["stop_loss_enabled"] else 0.0) if price else None,
             take_profit_price=price * (1 + sp["take_profit_pct"] / 100) if price else None,
             strategy=str(cfg.strategy),
             profile=str(profile) if snipe and profile else None,
@@ -517,7 +565,7 @@ class RiskManager(BaseAgent):
         while reached < len(levels) and price >= p.entry_price * (1 + levels[reached][0] / 100):
             reached += 1
         sold, due = (sum(share for _, share in levels[a:b]) for a, b in ((0, p.tp_done), (p.tp_done, reached)))
-        if price <= upd.stop_loss_price:
+        if upd.stop_loss_price > 0 and price <= upd.stop_loss_price:
             upd.exit_reason = "BREAKEVEN_STOP" if upd.stop_loss_price >= p.entry_price else "STOP_LOSS"
         elif (drop and p.entry_liquidity_usd and liquidity_usd is not None
               and liquidity_usd < p.entry_liquidity_usd * (1 - drop / 100)):

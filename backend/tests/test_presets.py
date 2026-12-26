@@ -150,8 +150,10 @@ async def test_telegram(tg):  # noqa: F811
     await cfg.update_trading({"stop_loss_pct": 9}, "test")
     await bot.handle_update(msg(OWNER, "/presets"))
     assert "pl:my-scalp" in str(fake.sent[-1]["reply_markup"])
+    assert "🛑 ستوب لوز: -7%" in fake.sent[-1]["text"]  # the preset's own settings, not just its name
     await bot.handle_update(cb("pl:my-scalp"))
     assert bot.sup.saved_cfg.stop_loss_pct == 9  # asks first
+    assert "🛑 ستوب لوز: -7%" in fake.sent[-1]["text"] and "💵 الشراء:" in fake.sent[-1]["text"]
     await bot.handle_update(cb("pl:my-scalp:yes"))
     assert bot.sup.saved_cfg.stop_loss_pct == 7
     await bot.handle_update(msg(OWNER, "/preset delete my-scalp"))

@@ -86,7 +86,7 @@ async def dashboard(req: Request) -> dict[str, Any]:
                 "positions_capacity": max(0, sp["max_open_positions"] - pf.open_positions), "max_open_positions": sp["max_open_positions"],
                 "trades_capacity": max(0, cfg.max_daily_trades - pf.trades_today),
                 "consecutive_losses": pf.consecutive_losses, "max_consecutive_losses": sp["max_consecutive_losses"],
-                "stop_loss_pct": sp["stop_loss_pct"], "take_profit_pct": sp["take_profit_pct"],
+                "stop_loss_pct": sp["stop_loss_pct"], "stop_loss_enabled": sp["stop_loss_enabled"], "take_profit_pct": sp["take_profit_pct"],
                 "trailing_activation_pct": sp["trailing_activation_pct"], "trailing_distance_pct": sp["trailing_distance_pct"],
                 "max_position_pct": sp["position_pct"], "max_position_usd": position_cap_usd(pf, sp, cfg), "max_hold_minutes": sp["max_hold_minutes"],
                 "halted": svc.risk.halted, "halt_reason": svc.risk.halt_reason,

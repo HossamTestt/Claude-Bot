@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -74,6 +75,14 @@ class BasicMode(StrEnum):
     SNIPE = "SNIPE"  # new launches and new pools
     TRADE = "TRADE"  # the STANDARD strategy: full filter and score
     SCALP = "SCALP"  # pullbacks on established pairs and graduated coins
+
+
+class SimpleStyle(StrEnum):
+    """The two simple ways to trade (Telegram home menu). Each buys any coin that is not a scam, has real buyers AND
+    sellers, and is inside its holder / market-cap limits: no chart signal, no profiles, no market mood."""
+    OFF = "OFF"  # the detailed settings decide (advanced)
+    CAPTAIN = "CAPTAIN"  # الكابتن معتمد: big target, trailing stop
+    SNATCH = "SNATCH"  # انتش واجري: small fixed profit, again after a win
 
 
 class PriorityLevel(StrEnum):
@@ -230,7 +239,32 @@ class TradingConfig(BaseModel):
     basic_buy_sol: float = Field(0.05, gt=0, le=10)
     basic_take_profit_pct: float = Field(25.0, ge=1, le=500)
     basic_stop_loss_pct: float = Field(12.0, ge=1, le=50)
+    stop_loss_enabled: bool = True
     basic_max_open_positions: int = Field(2, ge=1, le=20)
+
+    # --- the simple ways to trade (see SimpleStyle and simple_rules) ---
+    simple_style: SimpleStyle = SimpleStyle.OFF
+    simple_daily_loss_usd: float = Field(100.0, ge=0)  # today's loss (closed + open) that stops buying; 0 = off
+    captain_min_holders: int = Field(250, ge=0)
+    captain_min_market_cap_usd: float = Field(10_000, ge=0)
+    captain_max_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
+    captain_buy_usd: float = Field(50.0, gt=0)
+    captain_stop_loss_enabled: bool = True
+    captain_stop_loss_pct: float = Field(30.0, gt=0, le=90)
+    captain_take_profit_pct: float = Field(200.0, gt=0, le=1000)
+    captain_trailing_activation_pct: float = Field(100.0, gt=0, le=1000)
+    captain_trailing_distance_pct: float = Field(25.0, gt=0, le=90)
+    captain_max_hold_minutes: float = Field(720.0, gt=0)
+    captain_max_open_positions: int = Field(5, ge=1, le=50)
+    snatch_min_holders: int = Field(250, ge=0)
+    snatch_min_market_cap_usd: float = Field(10_000, ge=0)
+    snatch_max_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
+    snatch_buy_usd: float = Field(20.0, gt=0)
+    snatch_take_profit_pct: float = Field(25.0, gt=0, le=1000)
+    snatch_stop_loss_enabled: bool = False
+    snatch_stop_loss_pct: float = Field(15.0, gt=0, le=90)
+    snatch_max_hold_minutes: float = Field(60.0, gt=0)
+    snatch_max_open_positions: int = Field(10, ge=1, le=50)
 
     # --- amounts in SOL, for both strategies (0 = off: the % / $ settings below decide) ---
     buy_amount_sol: float = Field(0.0, ge=0, le=100)  # replaces position % and max position $
@@ -484,6 +518,10 @@ class TradingConfig(BaseModel):
             raise ValueError("require early_min_progress_pct <= early_max_progress_pct")
         if self.early_min_momentum_pct > self.early_max_momentum_pct:
             raise ValueError("require early_min_momentum_pct <= early_max_momentum_pct")
+        for p in ("captain", "snatch"):
+            lo, hi = getattr(self, f"{p}_min_market_cap_usd"), getattr(self, f"{p}_max_market_cap_usd")
+            if hi and lo > hi:
+                raise ValueError(f"{p}: the min market cap is above the max market cap")
         return self
 
 
@@ -501,7 +539,7 @@ OPERATIONAL_KEYS = frozenset({
     "launch_max_tracked", "stale_data_seconds", "proposal_ttl_seconds", "sources",
 })
 BASIC_KEYS = frozenset({"settings_mode", "basic_mode", "basic_buy_sol", "basic_take_profit_pct", "basic_stop_loss_pct",
-                        "basic_max_open_positions"})
+                        "stop_loss_enabled", "basic_max_open_positions"})
 
 
 def effective_config(cfg: TradingConfig) -> TradingConfig:
@@ -532,7 +570,7 @@ def effective_config(cfg: TradingConfig) -> TradingConfig:
     return TradingConfig(**values)
 
 
-EXIT_KEYS = ("stop_loss_pct", "take_profit_pct", "trailing_activation_pct", "trailing_distance_pct", "max_hold_minutes",
+EXIT_KEYS = ("stop_loss_pct", "stop_loss_enabled", "take_profit_pct", "trailing_activation_pct", "trailing_distance_pct", "max_hold_minutes",
              "trailing_exec_buffer_pct", "liquidity_drop_exit_pct", "breakeven_trigger_pct", "stall_exit_minutes", "stall_min_gain_pct")
 
 
@@ -540,10 +578,31 @@ def exit_rules(cfg: TradingConfig, strategy: Strategy | str | None = None, profi
     """The exit side of strategy_params, as stored on a position when it opens: later changes of settings, mode or preset
     never move the exits of an open trade. `target` is the gain that sells everything (None: the levels do the selling)."""
     sp = strategy_params(cfg, strategy, profile)
-    levels = parse_tp_levels(cfg.tp_levels)
-    single = [[sp["partial_tp_trigger_pct"], sp["partial_tp_sell_pct"]]] if sp["partial_tp_trigger_pct"] else []
+    simple = Strategy(strategy or cfg.strategy) == Strategy.SNIPE and simple_style(cfg) is not None
+    levels = [] if simple else parse_tp_levels(cfg.tp_levels)  # a simple style has one target
+    single =[[sp["partial_tp_trigger_pct"], sp["partial_tp_sell_pct"]]] if sp["partial_tp_trigger_pct"] else []
     return {**{k: sp[k] for k in EXIT_KEYS}, "trailing_volatility_mult": cfg.trailing_volatility_mult,
             "tp_levels": levels or single, "target": None if levels else sp["take_profit_pct"]}
+
+
+def simple_style(cfg: TradingConfig) -> SimpleStyle | None:
+    """The simple way of trading in use, or None when the detailed settings decide. Simple styles run as SNIPE."""
+    return cfg.simple_style if cfg.simple_style != SimpleStyle.OFF and cfg.strategy == Strategy.SNIPE else None
+
+
+def simple_rules(cfg: TradingConfig, style: SimpleStyle | None = None) -> dict[str, Any]:
+    """Coin limits, size and exits of a simple style (default: the one in use)."""
+    st = style or cfg.simple_style
+    p = "captain" if st == SimpleStyle.CAPTAIN else "snatch"
+    tp = getattr(cfg, f"{p}_take_profit_pct")
+    out: dict[str, Any] = {k: getattr(cfg, f"{p}_{k}") for k in (
+        "min_holders", "min_market_cap_usd", "max_market_cap_usd", "buy_usd", "stop_loss_enabled", "stop_loss_pct",
+        "take_profit_pct", "max_hold_minutes", "max_open_positions")}
+    if st == SimpleStyle.CAPTAIN:
+        out |= {"trailing_activation_pct": cfg.captain_trailing_activation_pct, "trailing_distance_pct": cfg.captain_trailing_distance_pct}
+    else:  # a fixed target: the trail starts at the target itself, so it only protects a spike above it
+        out |= {"trailing_activation_pct": tp, "trailing_distance_pct": 5.0}
+    return out
 
 
 def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
@@ -551,13 +610,26 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
     """Exit / sizing / breaker parameters (positions keep the strategy and profile they were opened with).
 
     SNIPE portfolio limits (open positions, exposure, breakers) are shared by its profiles. DEX_SCALPING trades use the
-    general position-management exits (TP/SL/trailing/hold); the two launch profiles use the snipe_* exits."""
+    general position-management exits (TP/SL/trailing/hold); the two launch profiles use the snipe_* exits.
+    A simple style replaces all of it with its own few numbers; the daily loss limit in $ is its only breaker."""
     st = Strategy(strategy or cfg.strategy)
+    if st == Strategy.SNIPE and simple_style(cfg):
+        r = simple_rules(cfg)
+        return {
+            "position_pct": 100.0, "max_position_usd": r["buy_usd"], "max_open_positions": r["max_open_positions"], "max_exposure_pct": 100.0,
+            "stop_loss_pct": r["stop_loss_pct"], "stop_loss_enabled": r["stop_loss_enabled"], "take_profit_pct": r["take_profit_pct"],
+            "trailing_activation_pct": r["trailing_activation_pct"], "trailing_distance_pct": r["trailing_distance_pct"],
+            "max_hold_minutes": r["max_hold_minutes"], "min_liquidity_usd": 0.0, "cooldown_minutes": 0.0,
+            "reprocess_minutes": cfg.snipe_recheck_minutes, "max_consecutive_losses": 1e9, "max_daily_drawdown_pct": 1e9,
+            "trailing_exec_buffer_pct": cfg.trailing_exec_buffer_pct, "liquidity_drop_exit_pct": cfg.liquidity_drop_exit_pct,
+            "risk_per_trade_pct": 0.0, "partial_tp_trigger_pct": 0.0, "partial_tp_sell_pct": 0.0, "breakeven_trigger_pct": 0.0,
+            "stall_exit_minutes": 0.0, "stall_min_gain_pct": 0.0,
+        }
     if st != Strategy.SNIPE:
         return {
             "position_pct": cfg.max_position_pct, "max_position_usd": cfg.max_position_usd,
             "max_open_positions": cfg.max_open_positions, "max_exposure_pct": cfg.max_portfolio_exposure_pct,
-            "stop_loss_pct": cfg.stop_loss_pct, "take_profit_pct": cfg.take_profit_pct,
+            "stop_loss_pct": cfg.stop_loss_pct, "stop_loss_enabled": cfg.stop_loss_enabled, "take_profit_pct": cfg.take_profit_pct,
             "trailing_activation_pct": cfg.trailing_activation_pct, "trailing_distance_pct": cfg.trailing_distance_pct,
             "max_hold_minutes": cfg.max_hold_minutes, "min_liquidity_usd": cfg.filters.min_liquidity_usd,
             "cooldown_minutes": cfg.token_cooldown_minutes, "reprocess_minutes": cfg.reprocess_after_minutes,
@@ -569,7 +641,7 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
     sp = {
         "position_pct": cfg.snipe_position_pct, "max_position_usd": cfg.snipe_max_position_usd,
         "max_open_positions": cfg.snipe_max_open_positions, "max_exposure_pct": cfg.snipe_max_exposure_pct,
-        "stop_loss_pct": cfg.snipe_stop_loss_pct, "take_profit_pct": cfg.snipe_take_profit_pct,
+        "stop_loss_pct": cfg.snipe_stop_loss_pct, "stop_loss_enabled": cfg.stop_loss_enabled, "take_profit_pct": cfg.snipe_take_profit_pct,
         "trailing_activation_pct": cfg.snipe_trailing_activation_pct, "trailing_distance_pct": cfg.snipe_trailing_distance_pct,
         "max_hold_minutes": cfg.snipe_max_hold_minutes, "min_liquidity_usd": cfg.snipe_min_liquidity_usd,
         "cooldown_minutes": 0.0,  # SNIPE re-entry is governed by the re-entry engine (engine/reentry.py)
@@ -594,7 +666,7 @@ def strategy_params(cfg: TradingConfig, strategy: Strategy | str | None = None,
     elif profile == SnipeProfile.DEX_SCALPING:
         sp.update({
             "position_pct": cfg.max_position_pct, "max_position_usd": cfg.max_position_usd,
-            "stop_loss_pct": cfg.stop_loss_pct, "take_profit_pct": cfg.take_profit_pct,
+            "stop_loss_pct": cfg.stop_loss_pct, "stop_loss_enabled": cfg.stop_loss_enabled, "take_profit_pct": cfg.take_profit_pct,
             "trailing_activation_pct": cfg.trailing_activation_pct, "trailing_distance_pct": cfg.trailing_distance_pct,
             "max_hold_minutes": cfg.max_hold_minutes, "min_liquidity_usd": cfg.scalp_dex_min_liquidity_usd,
         })

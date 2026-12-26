@@ -49,7 +49,8 @@ def replay(path: list[list[float]], cfg: TradingConfig, profile: str | None) -> 
             return None
     sp = exit_rules(cfg, Strategy.SNIPE, profile)
     entry = path[start][1] * (1 + half)
-    v = PositionView(id=0, entry_price=entry, high_water=entry, stop_loss_price=entry * (1 - sp["stop_loss_pct"] / 100),
+    v = PositionView(id=0, entry_price=entry, high_water=entry,
+                     stop_loss_price=entry * (1 - sp["stop_loss_pct"] / 100) if sp.get("stop_loss_enabled", True) else 0.0,
                      take_profit_price=entry * (1 + sp["target"] / 100) if sp["target"] else None, exits=sp, trailing_active=False, trailing_stop_price=None,
                      opened_at=t0 + timedelta(seconds=path[start][0]), strategy=Strategy.SNIPE.value, profile=profile)
     left, got, reason, px = 1.0, 0.0, "END_OF_DATA", entry

@@ -26,8 +26,8 @@ from sqlalchemy import select
 from app.db.models import Position, SystemLog, Token, TradeProposal
 from app.engine.portfolio import open_pnl
 from app.integrations.telegram_en import to_english
-from app.integrations.telegram_settings import SettingsMenu
-from app.schemas.config import SettingsMode, Source, Strategy
+from app.integrations.telegram_settings import SettingsMenu, preset_details
+from app.schemas.config import SettingsMode, SimpleStyle, Source, Strategy, simple_style
 
 if TYPE_CHECKING:
     from app.agents.supervisor import Supervisor
@@ -262,21 +262,39 @@ class TelegramBot(SettingsMenu):
 
     # ------------------------------------------------------------------ routing
     def menu_keyboard(self) -> list[list[tuple[str, str]]]:
+        """Home: the two simple ways to trade, the advanced folder, and only the basics."""
         st = self.sup.status()
-        snipe = st.get("strategy") == Strategy.SNIPE.value
-        demo = st.get("demo") or {}
-        demo_running = demo.get("phase") in ("RUNNING", "ENDING")
+        style = simple_style(self.sup.saved_cfg) if self.sup.saved_cfg.settings_mode == SettingsMode.ADVANCED else None
         return [
+            [("🧢 الكابتن معتمد ✅" if style == SimpleStyle.CAPTAIN else "🧢 الكابتن معتمد", "st:captain")],
+            [("🎯 انتش واجري ✅" if style == SimpleStyle.SNATCH else "🎯 انتش واجري", "st:snatch")],
+            [("🧰 إعدادات متقدمة ✅" if style is None else "🧰 إعدادات متقدمة", "adv")],
             [("📊 الحالة", "status"), ("📈 المفتوح", "positions"), ("🧾 آخر الصفقات", "trades")],
-            [("🎮 الديمو", "demo"), ("⏹ أنهِ الديمو", "demo_stop") if demo_running else ("▶️ ديمو $300 / 6 ساعات", "demo_start:300:6")],
-            [("🎯 Snipe ✅" if snipe else "🎯 Snipe", "snipe"), ("🛡 Standard ✅" if not snipe else "🛡 Standard", "standard")],
-            [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
-            [("💰 الرصيد", "balance"), ("📥 إيداع", "deposit")],
-            [("⚙️ الإعدادات", "sh"), ("🎯 عملاتي", "scalps"), ("🌐 English", "lang")],
-            [("🆕 Pools جديدة ✅" if "NEW_POOL" in [str(p) for p in self.sup.cfg.snipe_profiles] else "🆕 Pools جديدة ❌", "newpool:toggle")],
+            [("💰 الرصيد", "balance"), ("🌐 English", "lang")],
             *([[("📝 طلبات الموافقة", "proposals")]] if st.get("mode") == "APPROVAL" else []),
             [("✋ وقّف الشراء", "stopbuy") if not st.get("halted") else ("✅ استئناف التداول", "resume"), ("🛑 إيقاف طوارئ", "kill")],
         ]
+
+    def advanced_keyboard(self) -> list[list[tuple[str, str]]]:
+        """Everything detailed: strategies, profiles, demo, presets and every setting."""
+        st = self.sup.status()
+        snipe = st.get("strategy") == Strategy.SNIPE.value and not simple_style(self.sup.saved_cfg)
+        standard = st.get("strategy") == Strategy.STANDARD.value
+        demo = st.get("demo") or {}
+        demo_running = demo.get("phase") in ("RUNNING", "ENDING")
+        return [
+            [("🎯 Snipe ✅" if snipe else "🎯 Snipe", "snipe"), ("🛡 Standard ✅" if standard else "🛡 Standard", "standard")],
+            [("⚙️ كل الإعدادات", "sh"), ("📦 إعداداتي", "presets")],
+            [("🎮 الديمو", "demo"), ("⏹ أنهِ الديمو", "demo_stop") if demo_running else ("▶️ ديمو $300 / 6 ساعات", "demo_start:300:6")],
+            [("▶️ شغّل البحث", "scan_on") if st.get("scan_paused") else ("⏸ وقّف البحث", "pause"), ("🧠 آخر القرارات", "log")],
+            [("🎯 عملاتي", "scalps"), ("📥 إيداع", "deposit")],
+            [("🆕 Pools جديدة ✅" if "NEW_POOL" in [str(p) for p in self.sup.cfg.snipe_profiles] else "🆕 Pools جديدة ❌", "newpool:toggle")],
+            [("🏠 القائمة", "menu")],
+        ]
+
+    async def cmd_advanced(self, chat_id: int, _: list[str]) -> None:
+        await self.send(chat_id, "🧰 <b>إعدادات متقدمة</b>\nكل الإعدادات التفصيلية هنا. لما تختار Snipe أو Standard، "
+                                 "البوت بيتداول بيها بدل الكابتن معتمد و انتش واجري.", self.advanced_keyboard())
 
     async def handle_update(self, u: dict[str, Any]) -> None:
         if "callback_query" in u:
@@ -335,7 +353,7 @@ class TelegramBot(SettingsMenu):
             "scan_on": self.cmd_scan_on, "log": self.cmd_log, "close": self.cmd_close, "scalp": self.cmd_scalp, "unscalp": self.cmd_unscalp, "scalps": self.cmd_scalps, "kill": self.cmd_kill,
             "kill_yes": self.cmd_kill_yes, "resume": self.cmd_resume, "stopbuy": self.cmd_stopbuy,
             "channels": self.cmd_channels, "channel": self.cmd_channel, "wallets": self.cmd_wallets, "wallet": self.cmd_wallet,
-            "presets": self.cmd_presets, "preset": self.cmd_preset, "pl": self.cmd_preset_button,
+            "presets": self.cmd_presets, "preset": self.cmd_preset, "adv": self.cmd_advanced, "pl": self.cmd_preset_button,
             "block": self.cmd_block, "unblock": self.cmd_unblock, "blocked": self.cmd_blocked,
             "check": self.cmd_check, "buy": self.cmd_buy, "mb": self.cmd_buy_button, "settings": self.cmd_settings, "set": self.cmd_set,
             "newpool": self.cmd_newpool, "proposals": self.cmd_proposals, "prop": self.cmd_decide, "signals": self.cmd_signals,
@@ -379,7 +397,9 @@ class TelegramBot(SettingsMenu):
     def menu_text(self) -> str:
         st = self.sup.status()
         halt = f"\n🛑 التداول متوقف: {_e(st['halt_reason'])}" if st["halted"] else ""
-        return f"🤖 <b>GROK BOT</b> · {_e(st['mode'])} · {_e(st.get('strategy'))}{halt}\nاختار من القائمة:"
+        style = simple_style(self.sup.saved_cfg) if self.sup.saved_cfg.settings_mode == SettingsMode.ADVANCED else None
+        way = {SimpleStyle.CAPTAIN: "🧢 الكابتن معتمد", SimpleStyle.SNATCH: "🎯 انتش واجري"}[style] if style else f"🧰 {st.get('strategy')}"
+        return f"🤖 <b>GROK BOT</b> · {_e(st['mode'])} · {_e(way)}{halt}\nاختار من القائمة:"
 
     async def cmd_lang(self, chat_id: int, args: list[str]) -> None:
         """/lang en, /lang ar, or /lang (and the button) for the other one."""
@@ -499,11 +519,12 @@ class TelegramBot(SettingsMenu):
     async def _set_strategy(self, chat_id: int, strategy: Strategy) -> None:
         basic = self.sup.saved_cfg.settings_mode == SettingsMode.BASIC
         patch = {"basic_mode": "SNIPE" if strategy == Strategy.SNIPE else "TRADE"} if basic else {"strategy": strategy.value}
+        patch["simple_style"] = "OFF"  # the detailed strategy takes over from الكابتن معتمد / انتش واجري
         await self.sup.svc.config.update_trading(patch, "TELEGRAM")
         await self.sup.svc.logger.log("WARNING", "SUPERVISOR", "config_updated", f"Strategy set to {strategy.value} from Telegram")
         note = ("🎯 <b>SNIPE</b>: عملات حقيقية بس، دخول بإشارة شارت + زخم شراء، ربح سريع وخروج، ويرجع يدخل لو ظهرت فرصة جديدة."
                 if strategy == Strategy.SNIPE else "🛡 <b>STANDARD</b>: فلتر أمان كامل وسكور 80+ قبل أي دخول.")
-        await self.send(chat_id, note + "\nالصفقات المفتوحة بتكمّل بقواعدها.", self.menu_keyboard())
+        await self.send(chat_id, note + "\nالصفقات المفتوحة بتكمّل بقواعدها.", self.advanced_keyboard())
 
     async def cmd_snipe(self, chat_id: int, _: list[str]) -> None:
         await self._set_strategy(chat_id, Strategy.SNIPE)
@@ -667,18 +688,27 @@ class TelegramBot(SettingsMenu):
         if not rows:
             await self.send(chat_id, "مفيش إعدادات محفوظة. احفظ الحالية كده: /preset save my-scalp", self.menu_keyboard())
             return
-        lines = [f"• <b>{_e(r['name'])}</b>{' (آخر واحدة اتحملت)' if r['name'] == last else ''}" + (f"\n  ⚠️ {_e(r['error'][:200])}" if r["error"] else "")
-                 for r in rows]
+        def block(r: dict, details: bool) -> str:
+            head = f"• <b>{_e(r['name'])}</b>{' (آخر واحدة اتحملت)' if r['name'] == last else ''}"
+            if r["error"]:
+                return head + f"\n  ⚠️ {_e(r['error'][:200])}"
+            return head + ("".join(f"\n  {_e(x)}" for x in preset_details(self.sup.svc.presets.get(r["name"]))) if details else "")
+
+        foot = "\n\nالتحميل بيغيّر كل الإعدادات وبيرجّع الوضع PAPER."
+        text = "📦 <b>إعداداتك المحفوظة</b>\n" + "\n\n".join(block(r, True) for r in rows) + foot
+        if len(self.translator(chat_id)(text)) > 4000:  # too many presets for one message: names here, details on the load button
+            text = "📦 <b>إعداداتك المحفوظة</b>\n" + "\n".join(block(r, False) for r in rows) + "\n\nدوس على واحدة تشوف تفاصيلها." + foot
         kb = [[(f"📦 حمّل {r['name']}", f"pl:{r['name']}")] for r in rows if not r["error"]]
-        await self.send(chat_id, "📦 <b>إعداداتك المحفوظة</b>\n" + "\n".join(lines) + "\n\nالتحميل بيغيّر كل الإعدادات وبيرجّع الوضع PAPER.",
-                        [*kb[:20], [("🏠 القائمة", "menu")]])
+        await self.send(chat_id, text, [*kb[:20], [("🏠 القائمة", "menu")]])
 
     async def cmd_preset_button(self, chat_id: int, args: list[str]) -> None:
         if args[1:] == ["yes"]:
             await self._load_preset(chat_id, args[0])
         elif args:
-            self.sup.svc.presets.get(args[0])  # refuse a bad one before asking
-            await self.send(chat_id, f"تحميل <b>{_e(args[0])}</b> هيبدّل كل إعداداتك الحالية ويرجّع الوضع PAPER. متأكد؟",
+            cfg = self.sup.svc.presets.get(args[0])  # refuse a bad one before asking
+            details = "".join(f"\n{_e(x)}" for x in preset_details(cfg))
+            await self.send(chat_id, f"📦 <b>{_e(args[0])}</b>{details}\n\n"
+                                     f"تحميل <b>{_e(args[0])}</b> هيبدّل كل إعداداتك الحالية ويرجّع الوضع PAPER. متأكد؟",
                             [[("✅ حمّل", f"pl:{args[0]}:yes"), ("❌ إلغاء", "menu")]])
 
     async def _load_preset(self, chat_id: int, name: str) -> None:
@@ -812,7 +842,9 @@ class TelegramBot(SettingsMenu):
         if want:
             txt = (f"🆕 <b>شراء الـ pools الجديدة: شغال</b>\nبيدوّر على pools عمرها أقل من {c.new_pool_max_age_minutes:g} دقيقة "
                    f"على {', '.join(c.new_pool_dex_ids)}، liquidity ≥ ${c.new_pool_min_liquidity_usd:,.0f}، الـ LP محروق/مقفول ≥ {c.new_pool_min_lp_locked_pct:g}%.\n"
-                   f"جني الربح +{c.new_pool_take_profit_pct:g}% · وقف الخسارة -{c.new_pool_stop_loss_pct:g}% · أقصى مدة {c.new_pool_max_hold_minutes:g} دقيقة.\n"
+                   f"جني الربح +{c.new_pool_take_profit_pct:g}% · "
+                   + (f"وقف الخسارة -{c.new_pool_stop_loss_pct:g}%" if c.stop_loss_enabled else "وقف الخسارة: متوقف")
+                   + f" · أقصى مدة {c.new_pool_max_hold_minutes:g} دقيقة.\n"
                    "⚠️ أغلب الـ pools الجديدة rug. جرّبها على الديمو الأول.")
         else:
             txt = "🆕 شراء الـ pools الجديدة: <b>متوقف</b>. الصفقات المفتوحة بتكمّل بقواعدها."
