@@ -278,6 +278,11 @@ class TelegramBot(SettingsMenu):
              ("🛑 إيقاف طوارئ", "kill")],
         ]
 
+    @staticmethod
+    def nav_keyboard(refresh: str | None = None) -> list[list[tuple[str, str]]]:
+        """The small row under a report: refresh it, or go home (instead of the whole menu again)."""
+        return [[*([("🔄 تحديث", refresh)] if refresh else [("📈 صفقاتي", "positions")]), ("🏠 القائمة", "home")]]
+
     def advanced_keyboard(self) -> list[list[tuple[str, str]]]:
         """Everything detailed: strategies, profiles, demo, presets and every setting."""
         st = self.sup.status()
@@ -318,7 +323,7 @@ class TelegramBot(SettingsMenu):
             if cmd not in ("mb", "buystart"):  # any other button leaves the buy flow
                 self.buy_wait.pop(chat_id, None)
             if cmd == "home":  # back to the main menu inside the same message
-                await self.guarded(chat_id, self._show(chat_id, message_id, self.menu_text(), self.menu_keyboard()))
+                await self.guarded(chat_id, self._show(chat_id, message_id, await self.menu_text(), self.menu_keyboard()))
                 return
             await self.dispatch(chat_id, cmd, args)
             return
@@ -402,14 +407,22 @@ class TelegramBot(SettingsMenu):
 
     # ------------------------------------------------------------------ commands
     async def cmd_menu(self, chat_id: int, _: list[str]) -> None:
-        await self.send(chat_id, self.menu_text(), self.menu_keyboard())
+        await self.send(chat_id, await self.menu_text(), self.menu_keyboard())
 
-    def menu_text(self) -> str:
+    async def menu_text(self) -> str:
         st = self.sup.status()
         halt = f"\n🛑 التداول متوقف: {_e(st['halt_reason'])}" if st["halted"] else ""
         style = simple_style(self.sup.saved_cfg) if self.sup.saved_cfg.settings_mode == SettingsMode.ADVANCED else None
         way = {SimpleStyle.CAPTAIN: "🧢 الكابتن معتمد", SimpleStyle.SNATCH: "🎯 انتش واجري"}[style] if style else f"🧰 {st.get('strategy')}"
-        return f"🤖 <b>GROK BOT</b> · {_e(st['mode'])} · {_e(way)}{halt}\nاختار من القائمة:"
+        lines = [f"🤖 <b>GROK BOT</b> · {_e(st['mode'])}", f"الطريقة: <b>{_e(way)}</b>{halt}"]
+        try:
+            pf, extra = await self.sup._portfolio((self.sup.execution_broker() or self.sup.svc.paper_broker).mode)
+            lines += ["", f"💰 الرصيد: <b>{_usd(pf.equity_usd)}</b>",
+                      f"📈 صفقات مفتوحة: {pf.open_positions} ({_signed(extra['unrealized_pnl_usd'])})",
+                      f"📅 النهارده: {_signed(extra['realized_today_usd'])} · {pf.trades_today} صفقة"]
+        except Exception as e:  # the menu must open even when the numbers cannot be read
+            log.warning("menu summary failed: %s", self._clean(str(e)))
+        return "\n".join(lines)
 
     async def cmd_lang(self, chat_id: int, args: list[str]) -> None:
         """/lang en, /lang ar, or /lang (and the button) for the other one."""
@@ -435,7 +448,7 @@ class TelegramBot(SettingsMenu):
         pf, extra = await sup._portfolio(mode)
         state = "🛑 HALTED: " + _e(st["halt_reason"]) if st["halted"] else ("⏸ البحث متوقف" if st.get("scan_paused") else "🟢 شغال")
         lines = [
-            f"<b>الحالة</b>: {state}",
+            f"📊 <b>الحالة</b>: {state}",
             f"الوضع: <b>{_e(st['mode'])}</b> · الاستراتيجية: <b>{_e(st.get('strategy'))}</b>",
             f"الرصيد: <b>{_usd(pf.equity_usd)}</b> (كاش {_usd(pf.cash_usd)} · في صفقات {_usd(pf.exposure_usd)})",
             f"ربح/خسارة مفتوحة: {_signed(extra['unrealized_pnl_usd'])} · اليوم المقفول: {_signed(extra['realized_today_usd'])}",
@@ -451,14 +464,14 @@ class TelegramBot(SettingsMenu):
         return "\n".join(lines)
 
     async def cmd_status(self, chat_id: int, _: list[str]) -> None:
-        await self.send(chat_id, await self.status_text(), self.menu_keyboard())
+        await self.send(chat_id, await self.status_text(), self.nav_keyboard("status"))
 
     async def cmd_positions(self, chat_id: int, _: list[str]) -> None:
         now = datetime.now(UTC)
         async with self.sup.svc.db.session() as s:
             rows = list((await s.execute(select(Position).where(Position.status.in_(("OPEN", "CLOSING"))).order_by(Position.created_at))).scalars())
         if not rows:
-            await self.send(chat_id, "مفيش صفقات مفتوحة دلوقتي.", self.menu_keyboard())
+            await self.send(chat_id, "مفيش صفقات مفتوحة دلوقتي.", [[("🛒 اشتري عملة", "buystart"), ("🏠 القائمة", "home")]])
             return
         lines, kb, total = ["📈 <b>صفقاتي المفتوحة</b>"], [], 0.0
         for p in rows:
@@ -473,23 +486,27 @@ class TelegramBot(SettingsMenu):
             if p.status == "OPEN":
                 kb.append([(f"❌ اقفل #{p.id} {name}", f"close:{p.id}")])
         lines.append(f"\nالإجمالي: {_signed(total)}")
-        kb += [[("🧹 اقفل كل الصفقات", "closeall")], [("🔄 تحديث", "positions"), ("🏠 القائمة", "menu")]]
+        kb += [[("🧹 اقفل كل الصفقات", "closeall")], [("🔄 تحديث", "positions"), ("🏠 القائمة", "home")]]
         await self.send(chat_id, "\n".join(lines), kb[:25])
 
     async def cmd_trades(self, chat_id: int, _: list[str]) -> None:
+        from app.agents.supervisor import exit_reason_ar
+
         async with self.sup.svc.db.session() as s:
             rows = list((await s.execute(select(Position).where(Position.status == "CLOSED")
                                          .order_by(Position.closed_at.desc()).limit(12))).scalars())
         if not rows:
-            await self.send(chat_id, "لسه مفيش صفقات مقفولة.", self.menu_keyboard())
+            await self.send(chat_id, "لسه مفيش صفقات مقفولة.", self.nav_keyboard())
             return
-        lines = ["<b>آخر الصفقات</b>"]
+        lines, total, wins = ["🧾 <b>آخر الصفقات</b>", ""], 0.0, 0
         for p in rows:
             pnl = p.realized_pnl_usd or 0.0
+            total, wins = total + pnl, wins + (pnl > 0)
             pct = pnl / p.cost_usd * 100 if p.cost_usd else None
             icon = "🟢" if pnl > 0 else "🔴"
-            lines.append(f"{icon} <b>{_e(p.token.symbol or p.token.mint[:6])}</b> {_signed(pnl)} ({_pct(pct)}) · {_e(p.exit_reason)} · {_e(p.mode)}")
-        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+            lines.append(f"{icon} <b>{_e(p.token.symbol or p.token.mint[:6])}</b> {_signed(pnl)} ({_pct(pct)}) · {_e(exit_reason_ar(p.exit_reason))}")
+        lines += ["", f"المجموع: <b>{_signed(total)}</b> · 🟢 {wins} مكسب · 🔴 {len(rows) - wins} خسارة"]
+        await self.send(chat_id, "\n".join(lines), self.nav_keyboard("trades"))
 
     def demo_text(self, rep: dict[str, Any]) -> str:
         d = rep.get("demo")
@@ -642,7 +659,7 @@ class TelegramBot(SettingsMenu):
             with contextlib.suppress(Exception):  # one failed sale must not keep the others open
                 done += bool(await self.sup.close_position(pid, "MANUAL"))
         failed = f"\n⚠️ {len(ids) - done} مقدرتش أقفلهم دلوقتي، هيتعاد المحاولة." if done < len(ids) else ""
-        await self.send(chat_id, f"✅ الصفقات اللي اتقفلت: {done}/{len(ids)}{failed}", self.menu_keyboard())
+        await self.send(chat_id, f"✅ الصفقات اللي اتقفلت: {done}/{len(ids)}{failed}", self.nav_keyboard())
 
     async def cmd_kill(self, chat_id: int, _: list[str]) -> None:
         await self.send(chat_id, "🛑 متأكد؟ ده هيوقف أي دخول جديد ويقفل <b>كل</b> الصفقات المفتوحة بسعر السوق.",
@@ -851,7 +868,7 @@ class TelegramBot(SettingsMenu):
         res = await manual_buy(self.sup, a, usd, by="TELEGRAM")
         if res["ok"]:
             await self.send(chat_id, f"✅ اتفتحت صفقة على <b>{_e(a.symbol or a.mint[:6])}</b> بـ ${usd:,.2f} ({_e(res['mode'])}).\n"
-                                     "البوت هيراقبها ويقفلها عند الربح أو وقف الخسارة. /positions", self.menu_keyboard())
+                                     "البوت هيراقبها ويقفلها عند الربح أو وقف الخسارة.", self.nav_keyboard())
         elif res["reasons"]:
             await self.send(chat_id, f"🛟 فحوصات الأمان رفضت العملة: {_e('; '.join(res['reasons'])[:400])}", self.menu_keyboard())
         else:
@@ -954,10 +971,20 @@ class TelegramBot(SettingsMenu):
         )
 
     async def cmd_balance(self, chat_id: int, _: list[str]) -> None:
+        mode = (self.sup.execution_broker() or self.sup.svc.paper_broker).mode
         ov = await self._funds().overview()
-        if not ov["address"]:
+        if mode != "LIVE":  # paper money first: that is what the bot trades with now
+            pf, extra = await self.sup._portfolio(mode)
+            paper = ["💰 <b>الرصيد</b> · فلوس تجريبية (PAPER)", "",
+                     f"الإجمالي: <b>{_usd(pf.equity_usd)}</b>", f"💵 كاش: {_usd(pf.cash_usd)}",
+                     f"📈 في صفقات: {_usd(pf.exposure_usd)} ({_signed(extra['unrealized_pnl_usd'])})",
+                     f"📅 النهارده: {_signed(extra['realized_today_usd'])}"]
+            if not ov["address"]:
+                await self.send(chat_id, "\n".join(paper), self.nav_keyboard("balance"))
+                return
+        elif not ov["address"]:
             raise ValueError("المحفظة مش متعملة لسه. على جهازك شغّل: python scripts/create_wallet.py")
-        lines = ["💰 <b>الرصيد</b>", f"<code>{_e(ov['address'])}</code>"]
+        lines = [*(paper + ["", "<b>المحفظة الحقيقية</b>"] if mode != "LIVE" else ["💰 <b>الرصيد</b>"]), f"<code>{_e(ov['address'])}</code>"]
         if ov["balance_sol"] is None:
             lines.append(f"⚠️ {_e(ov['error'] or 'مش قادر أقرا الرصيد')}")
         else:
@@ -971,7 +998,7 @@ class TelegramBot(SettingsMenu):
             for r in ov["recent"][:5]:
                 icon = "📥" if r["kind"] == "DEPOSIT" else "📤"
                 lines.append(f"{icon} {r['amount_sol']:.6f} SOL · {_e(r['status'])}")
-        await self.send(chat_id, "\n".join(lines), self.menu_keyboard())
+        await self.send(chat_id, "\n".join(lines), self.nav_keyboard("balance"))
 
     async def cmd_withdraw(self, chat_id: int, args: list[str]) -> None:
         if not self.sup.svc.settings.withdraw_via_telegram:

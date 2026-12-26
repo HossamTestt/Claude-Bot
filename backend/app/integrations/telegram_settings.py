@@ -154,6 +154,10 @@ SIMPLE = {
                                                     "snatch_max_market_cap_usd", "snatch_buy_usd", "snatch_take_profit_pct",
                                                     "snatch_stop_loss_enabled")),
 }
+# Short button labels for the simple screens (the full names stay on the screen that changes the value)
+SHORT = {"min_holders": "👥 Holders", "min_buys_h1": "🛒 مشترين/ساعة", "min_buy_ratio": "⚖️ شرا÷بيع", "min_market_cap_usd": "⬇️ أقل ماركت كاب",
+         "max_market_cap_usd": "⬆️ أقصى ماركت كاب", "require_socials": "🌐 سوشيال ميديا", "buy_usd": "💵 ادخل بـ",
+         "take_profit_pct": "🎯 الربح", "stop_loss_enabled": "🛑 الستوب لوز", "buy_dip_pct": "📉 يشتري لما تنزل"}
 SIMPLE_OF = {k: name for name, (_, _, keys) in SIMPLE.items() for k in keys}
 SIMPLE_KEY_PREFIXES = ("captain_", "snatch_", "simple_")
 
@@ -179,26 +183,43 @@ class SettingsMenu:
         style, title, keys = SIMPLE[name]
         c = self.sup.saved_cfg  # type: ignore[attr-defined]
         on = simple_style(c) == style and c.settings_mode == SettingsMode.ADVANCED
-        kb: Keyboard = []
+        p = name + "_"
+        btns: list[tuple[str, str]] = []
         for k in keys:
-            v = cat.get(c, k)
-            if isinstance(v, bool):
-                kb.append([(f"{'✅' if v else '❌'} {cat.BY_KEY[k].ar}", f"sp:{k}:{'off' if v else 'on'}")])
+            v, short = cat.get(c, k), SHORT[k.removeprefix(p)]
+            if k.endswith("stop_loss_enabled"):
+                pct = getattr(c, f"{name}_stop_loss_pct")
+                btns.append((f"{short}: {f'-{pct:g}% ✅' if v else 'مقفول ❌'}", f"sp:{k}:{'off' if v else 'on'}"))
+            elif isinstance(v, bool):
+                btns.append((f"{short}: {'لازم ✅' if v else 'مش لازم'}", f"sp:{k}:{'off' if v else 'on'}"))
             else:
                 shown = "مفيش حد" if k.endswith("market_cap_usd") and not v else "مقفول" if not v else fmt(k, v)
-                kb.append([(f"{cat.BY_KEY[k].ar}: {shown}", f"ss:{k}")])
+                btns.append((f"{short}: {shown}", f"ss:{k}"))
+        kb: Keyboard = [btns[i:i + 2] for i in range(0, len(btns), 2)]
         kb.append([("⏹ اقفل الطريقة دي", f"st:{name}:off")] if on else [(f"▶️ شغّل {title}", f"st:{name}:on")])
         kb.append([("🏠 القائمة", "home")])
         if style == SimpleStyle.CAPTAIN:
-            plan = (f"جني الربح +{c.captain_take_profit_pct:g}% · الـ trailing من +{c.captain_trailing_activation_pct:g}%"
+            buy = "بيشتري العملات اللي فيها مشترين كتير والشرا أكتر من البيع."
+            plan = (f"🎯 بيبيع عند +{c.captain_take_profit_pct:g}% · الـ trailing من +{c.captain_trailing_activation_pct:g}%"
                     f" ويبيع لو نزل {c.captain_trailing_distance_pct:g}%")
         else:
-            dip = f"بيشتري وهي نازلة {c.snatch_buy_dip_pct:g}% أو أكتر في 5 دقايق · " if c.snatch_buy_dip_pct else ""
-            plan = f"{dip}بيبيع عند +{c.snatch_take_profit_pct:g}% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ"
-        state = "شغال ✅" if on else "مش شغال"
-        loss = f"\nبيوقف الشراء لو خسر ${c.simple_daily_loss_usd:,.0f} في اليوم." if c.simple_daily_loss_usd else ""
-        return (f"<b>{_e(title)}</b> · {state}\nبيشتري أي عملة مش نصب وفيها بيع وشرا، من أي مصدر.\n{_e(plan)}{loss}\n"
-                f"الوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · اضغط على أي إعداد لتغييره.", kb)
+            buy = (f"بيشتري العملة وهي نازلة {c.snatch_buy_dip_pct:g}% أو أكتر في 5 دقايق." if c.snatch_buy_dip_pct
+                   else "بيشتري أي عملة مش نصب وفيها بيع وشرا.")
+            plan = f"🎯 بيبيع عند +{c.snatch_take_profit_pct:g}% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ"
+        guard = ["RugCheck"] if c.simple_reject_danger_risks else []
+        if c.simple_min_liquidity_usd:
+            guard.append(f"سيولة ${c.simple_min_liquidity_usd:,.0f}+")
+        if c.simple_min_pair_age_minutes:
+            guard.append(f"عمر العملة {c.simple_min_pair_age_minutes:g} د+")
+        if c.simple_max_insider_pct < 100:
+            guard.append(f"المطّلعين ≤ {c.simple_max_insider_pct:g}%")
+        lines = [f"<b>{_e(title)}</b> · {'🟢 شغال' if on else '⚪️ مش شغال'}", "", _e(buy), _e(plan)]
+        if guard:
+            lines.append("🛡 الحماية: " + _e(" · ".join(guard)))
+        if c.simple_daily_loss_usd:
+            lines.append(f"✋ بيوقف الشراء لو خسر ${c.simple_daily_loss_usd:,.0f} في اليوم")
+        lines += ["", f"الوضع: <b>{_e(fmt('mode', str(c.mode)))}</b> · اضغط على أي إعداد لتغييره."]
+        return "\n".join(lines), kb
 
     async def set_simple(self, name: str, on: bool) -> None:
         """Make the bot trade one simple way (any coin source, Snipe engine, advanced settings), or go back to the detailed settings."""

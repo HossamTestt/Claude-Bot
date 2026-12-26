@@ -56,9 +56,9 @@ async def test_each_chat_has_its_own_language(tg, supervisor):  # noqa: F811
             texts = [m["text"], *(b["text"] for row in m.get("reply_markup", {}).get("inline_keyboard", []) for b in row)]
             assert [t for t in texts if ARABIC.search(t) and t != "🌐 العربية"] == [], cmd
     await bot.handle_update(msg(222, "/menu"))
-    assert "اختار من القائمة" in fake.sent[-1]["text"]
+    assert "الطريقة:" in fake.sent[-1]["text"]
     await bot.handle_update(msg(OWNER, "/lang"))
-    assert "اختار من القائمة" in fake.sent[-1]["text"]
+    assert "الطريقة:" in fake.sent[-1]["text"]
     with pytest.raises(KeyError):
         _ = supervisor.svc.config.runtime["telegram_lang"]["999"]
 

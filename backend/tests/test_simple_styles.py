@@ -140,7 +140,7 @@ async def test_home_menu_and_starting_a_simple_style(tg):  # noqa: F811
     await bot.handle_update(cb("st:captain:on"))
     c = bot.sup.saved_cfg
     assert c.simple_style == "CAPTAIN" and c.strategy == "SNIPE" and c.sources.pumpfun.enabled and c.sources.dex.enabled
-    assert "شغال ✅" in bot.simple_screen("captain")[0]
+    assert "🟢 شغال" in bot.simple_screen("captain")[0]
 
     await bot.handle_update(msg(OWNER, "/menu"))
     assert "🧢 الكابتن معتمد ✅" in str(fake.sent[-1]["reply_markup"])

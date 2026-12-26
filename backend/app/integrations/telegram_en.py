@@ -78,7 +78,6 @@ Chat ID بتاعك: <code> | Your chat ID: <code>
 أمر مش معروف. اكتب /help | Unknown command. Send /help
 ⚠️ حصل خطأ: | ⚠️ Something went wrong:
 🛑 التداول متوقف: | 🛑 Trading is stopped:
-اختار من القائمة: | Choose from the menu:
 <b>الأوامر</b> | <b>Commands</b>
 البوت ده مش بيقدر يشغّل التداول بفلوس حقيقية (LIVE). ده من الداشبورد بس. | This chat cannot switch on real-money trading (LIVE). Only the dashboard can.
 السحب بيروح لعنوان محفظتك المحدد في إعدادات السيرفر بس، ومحدش يقدر يغيّره من هنا. | Withdrawals only go to your wallet address set on the server. Nobody can change it from here.
@@ -549,6 +548,33 @@ LP محروق/مقفول: | LP burnt/locked:
 الوقف: متوقف | stop: off
  · المدة |  · time
  · أقصى مدة |  · max time
+مكسب · 🔴 | wins · 🔴
+خسارة | losses
+البوت هيراقبها ويقفلها عند الربح أو وقف الخسارة. | The bot watches it and closes it at take-profit or stop-loss.
+المحفظة الحقيقية | Real wallet
+الطريقة: | Way:
+المجموع: | Total:
+فلوس تجريبية (PAPER) | paper money (PAPER)
+💵 كاش: | 💵 Cash:
+📅 النهارده: | 📅 Today:
+📈 في صفقات: | 📈 In trades:
+ في اليوم |  in a day
+% أو أكتر في 5 دقايق. | % or more in 5 minutes.
+المطّلعين ≤ | insiders ≤
+بيشتري أي عملة مش نصب وفيها بيع وشرا. | Buys any coin that is not a scam and has buyers and sellers.
+بيشتري العملات اللي فيها مشترين كتير والشرا أكتر من البيع. | Buys coins with many buyers and more buying than selling.
+بيشتري العملة وهي نازلة | Buys the coin while it is falling
+سيولة $ | liquidity $
+عمر العملة | coin age
+لازم ✅ | required ✅
+مش لازم | not required
+⚖️ شرا÷بيع | ⚖️ buys÷sells
+⬆️ أقصى ماركت كاب | ⬆️ Max market cap
+🌐 سوشيال ميديا | 🌐 Social media
+🎯 الربح | 🎯 Profit
+📉 يشتري لما تنزل | 📉 Buys when it falls
+🛒 مشترين/ساعة | 🛒 Buyers/hour
+🛡 الحماية: | 🛡 Protection:
 """
 
 

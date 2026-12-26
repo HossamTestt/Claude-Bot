@@ -103,6 +103,13 @@ def is_scalp_bounce_ready(
     return True, f"scalp bounce: -{pullback_pct:.1f}% dip, {buys} buys vs {sells} sells, m5 +{chg_m5:.1f}%{ta_note}"
 
 
+
+def exit_reason_ar(reason: str | None) -> str:
+    """Why a trade was closed, in plain Arabic."""
+    return {"TAKE_PROFIT": "هدف الربح", "TRAILING_STOP": "trailing stop", "STOP_LOSS": "وقف الخسارة", "MAX_HOLD": "انتهى وقت الصفقة",
+            "MANUAL": "قفل يدوي", COPIED_SELL: "المحفظة المنسوخة باعت", "BREAKEVEN_STOP": "وقف عند سعر الدخول", "STALLED": "الصفقة واقفة", "EMERGENCY": "إيقاف طوارئ", "LIQUIDITY_DROP": "السيولة انهارت", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason or "", reason or "—")
+
+
 class Supervisor(BaseAgent):
     name = "SUPERVISOR"
     code = "07"
@@ -1673,8 +1680,7 @@ class Supervisor(BaseAgent):
             cost, opened_at, pmode, pstrat = p.cost_usd, _aware(p.created_at), p.mode, p.profile or p.strategy
         self._exec_prices.pop(position_id, None)
         held = (datetime.now(UTC) - opened_at).total_seconds() / 60 if opened_at else 0
-        reason_ar = {"TAKE_PROFIT": "هدف الربح", "TRAILING_STOP": "trailing stop", "STOP_LOSS": "وقف الخسارة", "MAX_HOLD": "انتهى وقت الصفقة",
-                     "MANUAL": "قفل يدوي", COPIED_SELL: "المحفظة المنسوخة باعت", "BREAKEVEN_STOP": "وقف عند سعر الدخول", "STALLED": "الصفقة واقفة", "EMERGENCY": "إيقاف طوارئ", "LIQUIDITY_DROP": "السيولة انهارت", "DEMO_END": "نهاية الديمو", "DEMO_RESET": "بداية ديمو جديد"}.get(reason, reason)
+        reason_ar = exit_reason_ar(reason)
         self.notify(f"{'✅' if pnl > 0 else '🔴'} <b>بيع {html.escape(symbol or mint[:6])}</b> [{pstrat} · {pmode}]\n"
                     f"النتيجة {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} ({pnl / cost * 100 if cost else 0:+.1f}%) · {reason_ar} · بعد {held:.0f} دقيقة")
         kind = {"STOP_LOSS": "STOP_LOSS_HIT", "TAKE_PROFIT": "TAKE_PROFIT_HIT", "TRAILING_STOP": "TRAILING_STOP_HIT"}.get(reason)
