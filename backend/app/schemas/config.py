@@ -265,6 +265,9 @@ class TradingConfig(BaseModel):
     captain_min_buys_h1: int = Field(100, ge=0)  # enough buyers: buys in the last hour (0 = off)
     captain_min_buy_ratio: float = Field(1.2, ge=0, le=20)  # more buying than selling: 1h buys / sells (0 = off)
     captain_require_socials: bool = False  # only coins with a website or social media
+    captain_min_liquidity_usd: float = Field(10_000.0, ge=0)  # 0 = off (Snatch & run uses simple_min_liquidity_usd)
+    captain_min_age_minutes: float = Field(15.0, ge=0)  # 0 = off (Snatch & run uses simple_min_pair_age_minutes)
+    captain_max_age_hours: float = Field(0.0, ge=0)  # 0 = no limit
     snatch_min_holders: int = Field(50, ge=0)
     snatch_min_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
     snatch_max_market_cap_usd: float = Field(0.0, ge=0)  # 0 = no limit
@@ -609,7 +612,10 @@ def simple_rules(cfg: TradingConfig, style: SimpleStyle | None = None) -> dict[s
         "min_holders", "min_market_cap_usd", "max_market_cap_usd", "buy_usd", "stop_loss_enabled", "stop_loss_pct",
         "take_profit_pct", "max_hold_minutes", "max_open_positions")}
     out |= {"min_liquidity_usd": cfg.simple_min_liquidity_usd, "min_pair_age_minutes": cfg.simple_min_pair_age_minutes,
-            "max_insider_pct": cfg.simple_max_insider_pct, "reject_danger_risks": cfg.simple_reject_danger_risks}
+            "max_pair_age_hours": 0.0, "max_insider_pct": cfg.simple_max_insider_pct, "reject_danger_risks": cfg.simple_reject_danger_risks}
+    if st == SimpleStyle.CAPTAIN:  # الكابتن معتمد has its own liquidity and coin age
+        out |= {"min_liquidity_usd": cfg.captain_min_liquidity_usd, "min_pair_age_minutes": cfg.captain_min_age_minutes,
+                "max_pair_age_hours": cfg.captain_max_age_hours}
     if st == SimpleStyle.CAPTAIN:  # a coin where everything looks good: buyers, more buying than selling, socials
         out |= {"trailing_activation_pct": cfg.captain_trailing_activation_pct, "trailing_distance_pct": cfg.captain_trailing_distance_pct,
                 "min_buys_h1": cfg.captain_min_buys_h1, "min_buy_ratio": cfg.captain_min_buy_ratio,

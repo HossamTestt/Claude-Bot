@@ -575,6 +575,9 @@ LP محروق/مقفول: | LP burnt/locked:
 📉 يشتري لما تنزل | 📉 Buys when it falls
 🛒 مشترين/ساعة | 🛒 Buyers/hour
 🛡 الحماية: | 🛡 Protection:
+💧 أقل سيولة | 💧 Min liquidity
+⏳ أقل عمر | ⏳ Min age
+⌛ أقصى عمر | ⌛ Max age
 """
 
 

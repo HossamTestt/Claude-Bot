@@ -36,9 +36,12 @@ explained in [README.md](README.md#settings), the details are in [CONFIGURATION.
 | Min buys in the last hour (0 = off) | أقل عدد مشترين في الساعة (0 = مقفول) | 100 | from 0 | `captain_min_buys_h1` |
 | Min buys / sells (0 = off) | الشرا أكتر من البيع بـ (0 = مقفول) | 1.2 x | from 0, up to 20 | `captain_min_buy_ratio` |
 | Only coins with a website or social media | لازم يكون ليها سوشيال ميديا | off | on, off | `captain_require_socials` |
+| Min liquidity (0 = off) | أقل سيولة (0 = مقفول) | 10000 $ | from 0 | `captain_min_liquidity_usd` |
+| Min coin age (0 = off) | أقل عمر للعملة (0 = مقفول) | 15 min | from 0 | `captain_min_age_minutes` |
+| Max coin age (0 = no limit) | أقصى عمر للعملة (0 = مفيش حد) | 0 h | from 0 | `captain_max_age_hours` |
 | Simple ways: stop buying at daily loss (0 = off) | الطرق البسيطة: وقّف الشراء عند خسارة يومية (0 = مقفول) | 100 $ | from 0 | `simple_daily_loss_usd` |
-| Simple ways: min liquidity (0 = off) | الطرق البسيطة: أقل سيولة (0 = مقفول) | 10000 $ | from 0 | `simple_min_liquidity_usd` |
-| Simple ways: min pool age (0 = off) | الطرق البسيطة: أقل عمر للعملة (0 = مقفول) | 15 min | from 0 | `simple_min_pair_age_minutes` |
+| Snatch & run: min liquidity (0 = off) | انتش واجري: أقل سيولة (0 = مقفول) | 10000 $ | from 0 | `simple_min_liquidity_usd` |
+| Snatch & run: min coin age (0 = off) | انتش واجري: أقل عمر للعملة (0 = مقفول) | 15 min | from 0 | `simple_min_pair_age_minutes` |
 | Simple ways: max insider groups share (100 = off) | الطرق البسيطة: أقصى نسبة لمجموعات المطّلعين (100 = مقفول) | 30 % | from 0, up to 100 | `simple_max_insider_pct` |
 | Simple ways: skip RugCheck danger (e.g. creator rugged before) | الطرق البسيطة: ارفض تحذيرات RugCheck الخطيرة (زي صاحب عملة نصب قبل كده) | on | on, off | `simple_reject_danger_risks` |
 

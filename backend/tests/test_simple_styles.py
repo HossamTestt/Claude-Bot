@@ -156,11 +156,14 @@ async def test_simple_screen_settings(tg):  # noqa: F811
     bot, _ = tg
     text, kb = bot.simple_screen("captain")
     datas = [d for row in kb for _, d in row]
-    assert datas[:9] == ["ss:captain_min_holders", "ss:captain_min_buys_h1", "ss:captain_min_buy_ratio", "ss:captain_min_market_cap_usd",
-                         "ss:captain_max_market_cap_usd", "sp:captain_require_socials:on", "ss:captain_buy_usd", "ss:captain_take_profit_pct",
+    assert datas[:12] == ["ss:captain_min_holders", "ss:captain_min_buys_h1", "ss:captain_min_buy_ratio", "ss:captain_min_market_cap_usd",
+                         "ss:captain_max_market_cap_usd", "ss:captain_min_liquidity_usd", "ss:captain_min_age_minutes",
+                         "ss:captain_max_age_hours", "sp:captain_require_socials:on", "ss:captain_buy_usd", "ss:captain_take_profit_pct",
                          "sp:captain_stop_loss_enabled:off"]
     _, back = bot.setting_screen("captain_take_profit_pct")
     assert ("⬅️ رجوع", "st:captain") in back[-1]
+    buttons = [b for row in kb for b, _ in row]
+    assert "💧 أقل سيولة: $10,000" in buttons and "⏳ أقل عمر: 15 د" in buttons and "⌛ أقصى عمر: مفيش حد" in buttons
     assert "st:captain:on" in datas
     await bot.handle_update(cb("sp:captain_stop_loss_enabled:off"))
     assert bot.sup.saved_cfg.captain_stop_loss_enabled  # switching a protection off asks first
@@ -197,6 +200,9 @@ async def test_snatch_hunts_dips_of_real_coins(supervisor, market, db, bad, why)
     (dict(buys_h1=60, sells_h1=40), {}, "buys in 1h"),                          # not enough buyers
     (dict(buys_h1=500, sells_h1=480), {}, "not more buying than selling"),       # 1.04x < 1.2x
     ({}, {"captain_require_socials": True}, "no website or social media"),
+    (dict(liquidity=30_000), {"captain_min_liquidity_usd": 50_000}, "liquidity $30,000 < $50,000"),  # the captain's own liquidity
+    (dict(age_minutes=40), {"captain_min_age_minutes": 60}, "pool only 40 min old (< 60)"),            # and coin age
+    (dict(age_minutes=600), {"captain_max_age_hours": 5}, "coin is 10h old (> 5h)"),
 ])
 async def test_captain_wants_buyers_more_buying_and_maybe_socials(supervisor, market, db, bad, extra, why):
     await _style(supervisor, "CAPTAIN", **extra)
@@ -267,3 +273,11 @@ async def test_my_trades_close_one_and_close_all(tg, market):  # noqa: F811
     await bot.handle_update(msg(OWNER, "/menu"))
     datas = [b["callback_data"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
     assert {"buystart", "positions", "closeall"} <= set(datas)
+
+
+@pytest.mark.asyncio
+async def test_captain_liquidity_and_age_are_its_own(supervisor, market):
+    """The captain's liquidity / age settings do not touch انتش واجري, which keeps the shared ones."""
+    await _style(supervisor, "SNATCH", captain_min_liquidity_usd=500_000, captain_max_age_hours=1)
+    market.add(FakeToken(GOOD, "DIP", **DIP))  # $200k liquidity, 20 minutes old
+    assert (await supervisor.scan_cycle())["entries"] == 1

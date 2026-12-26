@@ -148,7 +148,8 @@ def parse_value(key: str, raw: str) -> Any:
 # The two simple ways to trade: the few settings their screen shows (the rest are in the advanced settings).
 SIMPLE = {
     "captain": (SimpleStyle.CAPTAIN, "🧢 الكابتن معتمد", ("captain_min_holders", "captain_min_buys_h1", "captain_min_buy_ratio",
-                                                       "captain_min_market_cap_usd", "captain_max_market_cap_usd", "captain_require_socials",
+                                                       "captain_min_market_cap_usd", "captain_max_market_cap_usd", "captain_min_liquidity_usd",
+                                                       "captain_min_age_minutes", "captain_max_age_hours", "captain_require_socials",
                                                        "captain_buy_usd", "captain_take_profit_pct", "captain_stop_loss_enabled")),
     "snatch": (SimpleStyle.SNATCH, "🎯 انتش واجري", ("snatch_min_holders", "snatch_buy_dip_pct", "snatch_min_market_cap_usd",
                                                     "snatch_max_market_cap_usd", "snatch_buy_usd", "snatch_take_profit_pct",
@@ -157,7 +158,8 @@ SIMPLE = {
 # Short button labels for the simple screens (the full names stay on the screen that changes the value)
 SHORT = {"min_holders": "👥 Holders", "min_buys_h1": "🛒 مشترين/ساعة", "min_buy_ratio": "⚖️ شرا÷بيع", "min_market_cap_usd": "⬇️ أقل ماركت كاب",
          "max_market_cap_usd": "⬆️ أقصى ماركت كاب", "require_socials": "🌐 سوشيال ميديا", "buy_usd": "💵 ادخل بـ",
-         "take_profit_pct": "🎯 الربح", "stop_loss_enabled": "🛑 الستوب لوز", "buy_dip_pct": "📉 يشتري لما تنزل"}
+         "take_profit_pct": "🎯 الربح", "stop_loss_enabled": "🛑 الستوب لوز", "buy_dip_pct": "📉 يشتري لما تنزل",
+         "min_liquidity_usd": "💧 أقل سيولة", "min_age_minutes": "⏳ أقل عمر", "max_age_hours": "⌛ أقصى عمر"}
 SIMPLE_OF = {k: name for name, (_, _, keys) in SIMPLE.items() for k in keys}
 SIMPLE_KEY_PREFIXES = ("captain_", "snatch_", "simple_")
 
@@ -193,7 +195,7 @@ class SettingsMenu:
             elif isinstance(v, bool):
                 btns.append((f"{short}: {'لازم ✅' if v else 'مش لازم'}", f"sp:{k}:{'off' if v else 'on'}"))
             else:
-                shown = "مفيش حد" if k.endswith("market_cap_usd") and not v else "مقفول" if not v else fmt(k, v)
+                shown = "مفيش حد" if k.endswith(("market_cap_usd", "max_age_hours")) and not v else "مقفول" if not v else fmt(k, v)
                 btns.append((f"{short}: {shown}", f"ss:{k}"))
         kb: Keyboard = [btns[i:i + 2] for i in range(0, len(btns), 2)]
         kb.append([("⏹ اقفل الطريقة دي", f"st:{name}:off")] if on else [(f"▶️ شغّل {title}", f"st:{name}:on")])
@@ -207,9 +209,9 @@ class SettingsMenu:
                    else "بيشتري أي عملة مش نصب وفيها بيع وشرا.")
             plan = f"🎯 بيبيع عند +{c.snatch_take_profit_pct:g}% · يرجع للعملة بعد المكسب، وبعد الخسارة لأ"
         guard = ["RugCheck"] if c.simple_reject_danger_risks else []
-        if c.simple_min_liquidity_usd:
+        if style == SimpleStyle.SNATCH and c.simple_min_liquidity_usd:  # the captain shows its own as buttons
             guard.append(f"سيولة ${c.simple_min_liquidity_usd:,.0f}+")
-        if c.simple_min_pair_age_minutes:
+        if style == SimpleStyle.SNATCH and c.simple_min_pair_age_minutes:
             guard.append(f"عمر العملة {c.simple_min_pair_age_minutes:g} د+")
         if c.simple_max_insider_pct < 100:
             guard.append(f"المطّلعين ≤ {c.simple_max_insider_pct:g}%")

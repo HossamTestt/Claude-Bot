@@ -104,6 +104,12 @@ def simple_filters(cand: Candidate, sec: SecurityReport, cfg: TradingConfig) -> 
             out.append("pool age unknown")
         elif age < r["min_pair_age_minutes"]:
             out.append(f"pool only {age:.0f} min old (< {r['min_pair_age_minutes']:g}): most rugs happen in the first minutes")
+    if r["max_pair_age_hours"]:
+        age = cand.age_minutes
+        if age is None:
+            out.append("pool age unknown")
+        elif age > r["max_pair_age_hours"] * 60:
+            out.append(f"coin is {age / 60:,.0f}h old (> {r['max_pair_age_hours']:g}h)")
     insiders = f.get("insider_network_holding_pct_upper_bound")
     if insiders is not None and insiders > r["max_insider_pct"]:
         out.append(f"insider wallet groups hold up to {insiders:.0f}% (> {r['max_insider_pct']:g}%)")
